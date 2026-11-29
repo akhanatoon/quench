@@ -52,13 +52,17 @@ func auditRequest(t *testing.T, repo, method string, params any) map[string]any 
 }
 
 func TestVerifyChangesAuditCleanTree(t *testing.T) {
-	for _, setting := range []string{"true", "false", "omitted"} {
+	for _, setting := range []string{"true", "false", "omitted", "baseline_disabled"} {
 		t.Run(setting, func(t *testing.T) {
 			t.Setenv("QUENCH_HISTORY_DIR", t.TempDir())
 			repo := auditRepo(t)
 			args := map[string]any{"project_dir": repo, "mode": "local"}
+			auditEnabled := setting == "true" || setting == "baseline_disabled"
 			if setting != "omitted" {
-				args["audit"] = setting == "true"
+				args["audit"] = auditEnabled
+			}
+			if setting == "baseline_disabled" {
+				args["audit_baseline"] = false
 			}
 			result := auditRequest(t, repo, "tools/call", map[string]any{"name": "verify_changes", "arguments": args})
 			if result["isError"] == true {
@@ -79,15 +83,30 @@ func TestVerifyChangesAuditCleanTree(t *testing.T) {
 			if len(recs) != 1 {
 				t.Fatalf("expected one history entry, got %d", len(recs))
 			}
-			if setting == "true" {
-				if report.Audit == nil || report.Audit.FullStatus != runner.StatusFailed || len(report.Audit.FalseNegatives) != 1 {
+			if auditEnabled {
+				if report.Audit == nil || report.Audit.FullStatus != runner.StatusFailed {
 					t.Fatalf("missing audit failure: %+v", report.Audit)
 				}
-				finding := report.Audit.FalseNegatives[0]
+				findings := report.Audit.PreexistingFailures
+				expectedMisses := 0
+				if setting == "baseline_disabled" {
+					findings = report.Audit.FalseNegatives
+					expectedMisses = 1
+					if report.Audit.Baseline != "disabled" || len(report.Audit.PreexistingFailures) != 0 {
+						t.Fatalf("unexpected disabled baseline: %+v", report.Audit)
+					}
+				} else if report.Audit.Baseline != "verified" || len(report.Audit.FalseNegatives) != 0 {
+					t.Fatalf("unexpected verified baseline: %+v", report.Audit)
+				}
+				if len(findings) != 1 {
+					t.Fatalf("expected one finding: %+v", report.Audit)
+				}
+				finding := findings[0]
 				if finding.Check != "hidden" || finding.NarrowScope != runner.ScopeSkipped || finding.NarrowReason == "" {
 					t.Fatalf("incomplete finding: %+v", finding)
 				}
-				if recs[0].Audit == nil || recs[0].Audit.FalseNegatives != 1 || len(recs[0].Checks) != 1 || recs[0].Checks[0].Scope != runner.ScopeSkipped || recs[0].Checks[0].ScopeReason == "" {
+				if recs[0].Audit == nil || recs[0].Audit.FalseNegatives != expectedMisses || recs[0].Audit.PreexistingFailures != len(report.Audit.PreexistingFailures) ||
+					len(recs[0].Checks) != 1 || recs[0].Checks[0].Scope != runner.ScopeSkipped || recs[0].Checks[0].ScopeReason == "" {
 					t.Fatalf("incomplete history: %+v", recs[0])
 				}
 			} else {
@@ -111,14 +130,19 @@ func TestVerifyChangesAuditSchema(t *testing.T) {
 			continue
 		}
 		schema := entry["inputSchema"].(map[string]any)
-		audit, ok := schema["properties"].(map[string]any)["audit"].(map[string]any)
+		properties := schema["properties"].(map[string]any)
+		audit, ok := properties["audit"].(map[string]any)
 		if !ok || audit["type"] != "boolean" || audit["default"] != false || !strings.Contains(audit["description"].(string), "full suite") {
 			t.Fatalf("unexpected audit schema: %+v", audit)
 		}
+		baseline, ok := properties["audit_baseline"].(map[string]any)
+		if !ok || baseline["type"] != "boolean" || baseline["default"] != true {
+			t.Fatalf("unexpected audit_baseline schema: %+v", baseline)
+		}
 		if required, ok := schema["required"].([]any); ok {
 			for _, name := range required {
-				if name == "audit" {
-					t.Fatal("audit must be optional")
+				if name == "audit" || name == "audit_baseline" {
+					t.Fatalf("%s must be optional", name)
 				}
 			}
 		}

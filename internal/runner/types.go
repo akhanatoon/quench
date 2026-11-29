@@ -34,6 +34,8 @@ type CheckResult struct {
 	Attempts          int       `json:"attempts,omitempty"`
 	FlakyFailures     []Failure `json:"flaky_failures,omitempty"`
 	FlakyTruncated    int       `json:"flaky_truncated,omitempty"`
+
+	executionFailed bool
 }
 
 type Summary struct {

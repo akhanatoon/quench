@@ -30,6 +30,7 @@ func newRunCmd() *cobra.Command {
 		fix              bool
 		compact          bool
 		audit            bool
+		noAuditBaseline  bool
 		retries          int
 	)
 
@@ -101,6 +102,25 @@ func newRunCmd() *cobra.Command {
 					return fullErr
 				}
 				report.Audit = runner.CompareAudit(report, full)
+				if len(report.Audit.FalseNegatives) > 0 {
+					switch {
+					case noAuditBaseline:
+						report.Audit.Baseline = "disabled"
+					case mode != config.ModeLocal:
+						report.Audit.Baseline = "skipped: docker sandbox (use --local)"
+					default:
+						runner.VerifyAuditBaseline(cmd.Context(), projectDir, opts.BaseRef, report.Audit, func(ctx context.Context, dir string, only []string) (*runner.RunReport, error) {
+							return runner.Run(ctx, cfg, sandbox.NewLocal(dir, cfg.Stack), runner.Options{
+								ProjectDir:      dir,
+								OnlyChecks:      only,
+								ExactOnlyChecks: true,
+								ForceFull:       true,
+								NoCache:         true,
+								RetriesOverride: opts.RetriesOverride,
+							})
+						})
+					}
+				}
 			}
 			_ = history.Append(projectDir, history.FromReport("cli", report))
 			if compact {
@@ -155,6 +175,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&compact, "compact", false, "Omit skipped checks from report output")
 	cmd.Flags().IntVar(&retries, "retries", 0, "Re-run failing test checks up to N times (0-3) to detect flaky tests; overrides config")
 	cmd.Flags().BoolVar(&audit, "audit", false, "Also run the full suite and report checks the diff-scoped run missed")
+	cmd.Flags().BoolVar(&noAuditBaseline, "no-audit-baseline", false, "Skip rechecking audit findings at the base revision")
 
 	return cmd
 }
@@ -231,11 +252,18 @@ func printHumanReport(cmd *cobra.Command, r *runner.RunReport) {
 	}
 	if r.Audit != nil {
 		fmt.Fprintf(out, "audit: %d false negative(s) (full suite %s)\n", len(r.Audit.FalseNegatives), time.Duration(r.Audit.FullDurationMs)*time.Millisecond)
+		if n := len(r.Audit.PreexistingFailures); n > 0 || (r.Audit.Baseline != "" && r.Audit.Baseline != "verified") {
+			fmt.Fprintf(out, "audit: baseline %s, %d pre-existing failure(s) excluded\n", r.Audit.Baseline, n)
+		}
 		for _, name := range r.Audit.EnvFailures {
 			fmt.Fprintf(out, "  [ENV] %s (full suite)\n", name)
 		}
 		for _, finding := range r.Audit.FalseNegatives {
-			fmt.Fprintf(out, "  - %s (narrow: %s) %d missed failure(s)\n", finding.Check, finding.NarrowScope, len(finding.Fingerprints))
+			note := ""
+			if finding.BaselineUnverified {
+				note = " (baseline unverified: unparsed failure)"
+			}
+			fmt.Fprintf(out, "  - %s (narrow: %s) %d missed failure(s)%s\n", finding.Check, finding.NarrowScope, len(finding.Fingerprints), note)
 		}
 	}
 }

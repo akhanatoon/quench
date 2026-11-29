@@ -40,9 +40,10 @@ type CheckRecord struct {
 }
 
 type AuditRecord struct {
-	FullDurationMs int64 `json:"full_duration_ms"`
-	FalseNegatives int   `json:"false_negatives"`
-	EnvFailures    int   `json:"env_failures,omitempty"`
+	FullDurationMs      int64 `json:"full_duration_ms"`
+	FalseNegatives      int   `json:"false_negatives"`
+	EnvFailures         int   `json:"env_failures,omitempty"`
+	PreexistingFailures int   `json:"preexisting_failures,omitempty"`
 }
 
 // Record stores scope decisions and aggregate telemetry without raw diagnostics.
@@ -66,28 +67,29 @@ type Record struct {
 
 // Summary aggregates metrics across a window of recorded runs.
 type Summary struct {
-	Days               int            `json:"days"`
-	TotalRuns          int            `json:"total_runs"`
-	CLIRuns            int            `json:"cli_runs"`
-	MCPRuns            int            `json:"mcp_runs"`
-	PassedRuns         int            `json:"passed_runs"`
-	FailedRuns         int            `json:"failed_runs"`
-	CachedRuns         int            `json:"cached_runs"`
-	PassRatePct        float64        `json:"pass_rate_pct"`
-	TotalDurationMs    int64          `json:"total_duration_ms"`
-	AvgDurationMs      int64          `json:"avg_duration_ms"`
-	TotalRawBytes      int64          `json:"total_raw_bytes"`
-	TotalReportBytes   int64          `json:"total_report_bytes"`
-	ReductionPct       float64        `json:"reduction_pct"`
-	EstTokensSaved     int64          `json:"est_tokens_saved"`
-	TotalChecksSkipped int            `json:"total_checks_skipped"`
-	AuditedRuns        int            `json:"audited_runs"`
-	FalseNegatives     int            `json:"false_negatives"`
-	EnvFailures        int            `json:"env_failures"`
-	ScopeCounts        map[string]int `json:"scope_counts"`
-	FullSuiteReasons   map[string]int `json:"full_suite_reasons"`
-	FlakyChecks        int            `json:"flaky_checks"`
-	TopFlaky           []FlakyCount   `json:"top_flaky,omitempty"`
+	Days                int            `json:"days"`
+	TotalRuns           int            `json:"total_runs"`
+	CLIRuns             int            `json:"cli_runs"`
+	MCPRuns             int            `json:"mcp_runs"`
+	PassedRuns          int            `json:"passed_runs"`
+	FailedRuns          int            `json:"failed_runs"`
+	CachedRuns          int            `json:"cached_runs"`
+	PassRatePct         float64        `json:"pass_rate_pct"`
+	TotalDurationMs     int64          `json:"total_duration_ms"`
+	AvgDurationMs       int64          `json:"avg_duration_ms"`
+	TotalRawBytes       int64          `json:"total_raw_bytes"`
+	TotalReportBytes    int64          `json:"total_report_bytes"`
+	ReductionPct        float64        `json:"reduction_pct"`
+	EstTokensSaved      int64          `json:"est_tokens_saved"`
+	TotalChecksSkipped  int            `json:"total_checks_skipped"`
+	AuditedRuns         int            `json:"audited_runs"`
+	FalseNegatives      int            `json:"false_negatives"`
+	EnvFailures         int            `json:"env_failures"`
+	PreexistingFailures int            `json:"preexisting_failures"`
+	ScopeCounts         map[string]int `json:"scope_counts"`
+	FullSuiteReasons    map[string]int `json:"full_suite_reasons"`
+	FlakyChecks         int            `json:"flaky_checks"`
+	TopFlaky            []FlakyCount   `json:"top_flaky,omitempty"`
 }
 
 // FlakyCount is the number of flaky passes recorded for one check name.
@@ -134,9 +136,10 @@ func FromReport(source string, report *runner.RunReport) Record {
 	rec.Cached = report.Cached
 	if report.Audit != nil {
 		rec.Audit = &AuditRecord{
-			FullDurationMs: report.Audit.FullDurationMs,
-			FalseNegatives: len(report.Audit.FalseNegatives),
-			EnvFailures:    len(report.Audit.EnvFailures),
+			FullDurationMs:      report.Audit.FullDurationMs,
+			FalseNegatives:      len(report.Audit.FalseNegatives),
+			EnvFailures:         len(report.Audit.EnvFailures),
+			PreexistingFailures: len(report.Audit.PreexistingFailures),
 		}
 	}
 	paths := append([]string{}, report.ChangedFiles...)
@@ -323,6 +326,7 @@ func Summarize(records []Record, days int) Summary {
 			s.AuditedRuns++
 			s.FalseNegatives += r.Audit.FalseNegatives
 			s.EnvFailures += r.Audit.EnvFailures
+			s.PreexistingFailures += r.Audit.PreexistingFailures
 		}
 		for _, check := range r.Checks {
 			if check.Flaky {

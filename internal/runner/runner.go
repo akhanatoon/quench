@@ -28,6 +28,8 @@ type Options struct {
 	Fix              bool
 	Compact          bool
 	ForceFull        bool
+	// ExactOnlyChecks matches OnlyChecks entries verbatim and case-sensitively.
+	ExactOnlyChecks bool
 	// RetriesOverride, when non-nil, replaces configured retries for retry-eligible checks.
 	RetriesOverride *int
 	// OnCheckDone, when set, is invoked (serialized) as each selected check
@@ -53,7 +55,16 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 	}
 	deleted := changeSet.Deleted
 
-	selected := filterChecks(cfg.Checks, opts.OnlyChecks)
+	var selected []config.CheckConfig
+	if opts.ExactOnlyChecks && len(opts.OnlyChecks) > 0 {
+		for _, check := range cfg.Checks {
+			if slices.Contains(opts.OnlyChecks, check.Name) {
+				selected = append(selected, check)
+			}
+		}
+	} else {
+		selected = filterChecks(cfg.Checks, opts.OnlyChecks)
+	}
 	if len(opts.OnlyChecks) > 0 && len(selected) == 0 {
 		return nil, fmt.Errorf("none of requested checks (%s) exist in configuration", strings.Join(opts.OnlyChecks, ", "))
 	}
@@ -296,13 +307,14 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 
 					if execErr != nil {
 						results[plan.index] = CheckResult{
-							Name:       plan.cfg.Name,
-							Status:     StatusFailed,
-							Fixed:      fixed,
-							WorkingDir: plan.resolved.WorkingDir,
-							DurationMs: dur,
-							Command:    plan.resolved.Command,
-							Attempts:   attemptsField,
+							Name:            plan.cfg.Name,
+							Status:          StatusFailed,
+							Fixed:           fixed,
+							WorkingDir:      plan.resolved.WorkingDir,
+							DurationMs:      dur,
+							Command:         plan.resolved.Command,
+							Attempts:        attemptsField,
+							executionFailed: true,
 							Failures: []Failure{
 								{
 									Message:    fmt.Sprintf("execution error: %v", execErr),
@@ -319,13 +331,14 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 
 					if execRes.TimedOut {
 						results[plan.index] = CheckResult{
-							Name:       plan.cfg.Name,
-							Status:     StatusFailed,
-							Fixed:      fixed,
-							WorkingDir: plan.resolved.WorkingDir,
-							DurationMs: dur,
-							Command:    plan.resolved.Command,
-							Attempts:   attemptsField,
+							Name:            plan.cfg.Name,
+							Status:          StatusFailed,
+							Fixed:           fixed,
+							WorkingDir:      plan.resolved.WorkingDir,
+							DurationMs:      dur,
+							Command:         plan.resolved.Command,
+							Attempts:        attemptsField,
+							executionFailed: true,
 							Failures: []Failure{
 								{
 									Message:    fmt.Sprintf("check timed out after %s", plan.cfg.ParsedTimeout()),
@@ -481,11 +494,11 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 	if len(selected) != len(cfg.Checks) {
 		selectedResults := make(map[string]CheckResult, len(results))
 		for _, result := range results {
-			selectedResults[strings.ToLower(result.Name)] = result
+			selectedResults[opts.checkNameKey(result.Name)] = result
 		}
 		allResults := make([]CheckResult, 0, len(cfg.Checks))
 		for _, check := range cfg.Checks {
-			if result, ok := selectedResults[strings.ToLower(check.Name)]; ok {
+			if result, ok := selectedResults[opts.checkNameKey(check.Name)]; ok {
 				allResults = append(allResults, result)
 			} else {
 				allResults = append(allResults, CheckResult{Name: check.Name, Status: StatusSkipped, Scope: ScopeSkipped, WorkingDir: check.WorkingDir, SkipReason: "excluded by --only", ScopeReason: "excluded by --only"})
@@ -599,6 +612,13 @@ func compactChecks(checks []CheckResult) []CheckResult {
 		}
 	}
 	return out
+}
+
+func (opts Options) checkNameKey(name string) string {
+	if opts.ExactOnlyChecks {
+		return name
+	}
+	return strings.ToLower(name)
 }
 
 func filterChecks(all []config.CheckConfig, only []string) []config.CheckConfig {

@@ -253,6 +253,16 @@ an audit count and one line per finding. SARIF and GitHub output stay unchanged.
 One history entry records the narrow run and its audit summary. MCP
 `verify_changes` accepts the equivalent optional boolean `audit` (default `false`).
 
+When a local audit finds candidate false negatives, it reruns the affected checks
+from the explicitly requested base ref (`--base` or MCP `base_ref`), or `HEAD`
+when none was specified. If every missed fingerprint also failed at the base,
+the finding moves to `preexisting_failures`. A partial match leaves only new
+fingerprints in `false_negatives`. The audit reports the baseline status, and
+history and stats record the pre-existing finding count.
+Use `--no-audit-baseline` or set MCP `audit_baseline` to `false` to disable the
+baseline. MCP `audit_baseline` defaults to `true`. Docker audits report
+`skipped: docker sandbox (use --local)` when there are candidates to verify.
+
 ### Check retries and flaky detection
 
 `retries: N` on a check (0-3) and top-level `default_retries` (0-3) re-run a failing
@@ -268,7 +278,7 @@ cancellation are never retried. A run containing a flaky pass is not memoized. T
 marks flaky passes `[PASS~]`, GitHub output emits `::warning`, SARIF is unchanged. History
 records `flaky`/`attempts` per check; `quench stats` reports `flaky_checks` and `top_flaky`
 (top 5 check names by flaky count). In `--audit`, a flaky narrow pass that fails in the
-full run is a normal false negative.
+full run is a candidate false negative.
 
 ## 5. Faz Bazlı Geliştirme Planı
 
