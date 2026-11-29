@@ -33,9 +33,21 @@ func NewRootCmd() *cobra.Command {
 		newMCPCmd(),
 		newDoctorCmd(),
 		newStatsCmd(),
+		newVersionCmd(),
 	)
 
 	return root
+}
+
+func newVersionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print the quench version",
+		Args:  cobra.NoArgs,
+		Run: func(cmd *cobra.Command, args []string) {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s version %s\n", cmd.Root().Name(), cmd.Root().Version)
+		},
+	}
 }
 
 func resolveProjectDir() (string, error) {

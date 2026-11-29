@@ -17,6 +17,38 @@ type ChangeSet struct {
 	Deleted []string
 }
 
+// filterUntrackedQuenchConfig drops untracked quench config (quench.yaml, .quench.yaml,
+// anything under .quench/) so a first-time `quench init` does not force the full suite.
+// It only applies when the repo has no tracked quench config (index or HEAD); otherwise an
+// untracked one is a real change (including a recreated, previously deleted config).
+func filterUntrackedQuenchConfig(ctx context.Context, absDir string, lines []string) []string {
+	if hasTrackedQuenchConfig(ctx, absDir) {
+		return lines
+	}
+	out := make([]string, 0, len(lines))
+	for _, raw := range lines {
+		rel := normalizeRelPath(raw)
+		if rel == "quench.yaml" || rel == ".quench.yaml" || rel == ".quench" || strings.HasPrefix(rel, ".quench/") {
+			continue
+		}
+		out = append(out, raw)
+	}
+	return out
+}
+
+// hasTrackedQuenchConfig reports whether any quench config is in the index or in HEAD.
+// A staged or unstaged deletion of a tracked config still leaves it in HEAD or the index.
+func hasTrackedQuenchConfig(ctx context.Context, absDir string) bool {
+	paths := []string{"--", "quench.yaml", ".quench.yaml", ".quench"}
+	if lines, err := gitLines(ctx, absDir, append([]string{"ls-files"}, paths...)...); err != nil || len(lines) > 0 {
+		return true
+	}
+	if lines, err := gitLines(ctx, absDir, append([]string{"ls-tree", "-r", "--name-only", "HEAD"}, paths...)...); err == nil && len(lines) > 0 {
+		return true
+	}
+	return false
+}
+
 // ChangedFiles returns existing relative file paths (slash-separated) that changed in the working tree,
 // index, untracked set, and optionally relative to baseRef (...HEAD).
 func ChangedFiles(ctx context.Context, repoDir string, baseRef string) ([]string, error) {
@@ -94,7 +126,7 @@ func ChangedFilesDetail(ctx context.Context, repoDir string, baseRef string) (Ch
 
 	// 3. Untracked non-ignored files
 	if lines, err := gitLines(ctx, absDir, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"); err == nil {
-		addLines(lines)
+		addLines(filterUntrackedQuenchConfig(ctx, absDir, lines))
 	}
 
 	// 4. Optional baseRef comparison (committed branch diff + working tree)

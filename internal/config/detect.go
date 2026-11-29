@@ -145,7 +145,103 @@ func DetectWorkspaces(projectDir string) []WorkspaceInfo {
 		}
 	}
 
-	return found
+	return dropCoveredNodeWorkspaces(projectDir, found)
+}
+
+// dropCoveredNodeWorkspaces removes a per-package Node TEST check when the repository root
+// declares JS workspaces and its root-level vitest/jest runner already covers that package:
+// same runner, no own runner config, inside the declared workspaces and not excluded by the
+// root vitest config. Every other per-package check (typecheck, lint, build) is kept, as are
+// packages of other stacks.
+func dropCoveredNodeWorkspaces(projectDir string, found []WorkspaceInfo) []WorkspaceInfo {
+	if len(found) < 2 || found[0].RelDir != "" || found[0].Config.Stack != StackNode {
+		return found
+	}
+	declared := make(map[string]bool)
+	for _, d := range DiscoverJSWorkspaceDirs(projectDir) {
+		declared[d] = true
+	}
+	if len(declared) == 0 {
+		return found
+	}
+	rootRunner := nodeTestRunner(found[0].Config)
+	if rootRunner == "" {
+		return found
+	}
+	var rootCfgText string
+	if rootRunner == "vitest" {
+		for _, pat := range []string{"vitest.config.*", "vitest.workspace.*"} {
+			matches, _ := filepath.Glob(filepath.Join(projectDir, pat))
+			for _, m := range matches {
+				if data, err := os.ReadFile(m); err == nil {
+					rootCfgText += string(data) + "\n"
+				}
+			}
+		}
+	}
+	rootCfgLower := strings.ToLower(rootCfgText)
+	rootCfgRestricts := strings.Contains(rootCfgLower, "exclude") ||
+		strings.Contains(rootCfgLower, "projects") || strings.Contains(rootCfgLower, "workspace")
+
+	out := make([]WorkspaceInfo, 0, len(found))
+	for _, ws := range found {
+		if ws.RelDir == "" || ws.Config.Stack != StackNode || !declared[ws.RelDir] {
+			out = append(out, ws)
+			continue
+		}
+		pkgDir := filepath.Join(projectDir, filepath.FromSlash(ws.RelDir))
+		covered := packageTestRunner(pkgDir, ws.Config) == rootRunner &&
+			!hasAnyGlob(pkgDir, "vitest.config.*", "vitest.workspace.*", "jest.config.*") &&
+			!packageHasJestKey(pkgDir) &&
+			!(rootCfgRestricts && strings.Contains(rootCfgText, filepath.Base(ws.RelDir)))
+		if !covered {
+			out = append(out, ws)
+			continue
+		}
+		kept := make([]CheckConfig, 0, len(ws.Config.Checks))
+		for _, ch := range ws.Config.Checks {
+			if ch.Kind != KindTest {
+				kept = append(kept, ch)
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		cfg := *ws.Config
+		cfg.Checks = kept
+		ws.Config = &cfg
+		out = append(out, ws)
+	}
+	return out
+}
+
+// nodeTestRunner reports "vitest" or "jest" for the test check of a detected Node config, else "".
+func nodeTestRunner(cfg *Config) string {
+	for _, ch := range cfg.Checks {
+		if ch.Kind != KindTest {
+			continue
+		}
+		switch {
+		case strings.Contains(ch.Command, "vitest"):
+			return "vitest"
+		case strings.Contains(ch.Command, "jest"):
+			return "jest"
+		}
+	}
+	return ""
+}
+
+func packageHasJestKey(dir string) bool {
+	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
+	if err != nil {
+		return false
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(data, &raw) != nil {
+		return false
+	}
+	_, ok := raw["jest"]
+	return ok
 }
 
 func detectSingleDir(dir string) *Config {
@@ -362,7 +458,7 @@ func detectNode(projectDir string) *Config {
 	}
 
 	useJest := pkg.hasDep("jest") || hasAnyGlob(projectDir, "jest.config.*")
-	useVitest := pkg.hasDep("vitest") || hasAnyGlob(projectDir, "vitest.config.*")
+	useVitest := pkg.hasDep("vitest") || hasAnyGlob(projectDir, "vitest.config.*", "vitest.workspace.*")
 	testScript := strings.TrimSpace(pkg.Scripts["test"])
 	hasCustomTestScript := testScript != "" && !strings.Contains(strings.ToLower(testScript), "no test specified")
 	switch {
@@ -532,4 +628,24 @@ func hasAnyGlob(dir string, patterns ...string) bool {
 		}
 	}
 	return false
+}
+
+// packageTestRunner is nodeTestRunner, falling back to the package.json test script
+// when detection produced a generic "npm test" check.
+func packageTestRunner(pkgDir string, cfg *Config) string {
+	if r := nodeTestRunner(cfg); r != "" {
+		return r
+	}
+	var pkg packageJSON
+	if data, err := os.ReadFile(filepath.Join(pkgDir, "package.json")); err == nil {
+		_ = json.Unmarshal(data, &pkg)
+	}
+	script := strings.ToLower(pkg.Scripts["test"])
+	switch {
+	case strings.Contains(script, "vitest"):
+		return "vitest"
+	case strings.Contains(script, "jest"):
+		return "jest"
+	}
+	return ""
 }

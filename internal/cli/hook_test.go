@@ -261,6 +261,10 @@ checks:
 	if err := os.WriteFile(filepath.Join(repo, ".quench.yaml"), []byte(quenchCfg), 0o644); err != nil {
 		t.Fatalf("write .quench.yaml: %v", err)
 	}
+	// Untracked quench config is ignored by the diff, so give the run a real change.
+	if err := os.WriteFile(filepath.Join(repo, "touched.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatalf("write touched.txt: %v", err)
+	}
 
 	prevDir := flagDir
 	flagDir = repo
