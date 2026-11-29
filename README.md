@@ -38,11 +38,11 @@ Coding agents waste **minutes** and **thousands of context tokens** running full
 
 ### Key Capabilities
 
-1. **Diff-Aware + Transitive Dependency Graph** — Inspects staged, unstaged, untracked, **deleted**, and `--base <ref>` changes; resolves affected Go packages **plus full transitive reverse-importers** via stdlib `go/parser` (including `go.work` multi-module repos), transitive JS/TS imports across `package.json`/pnpm workspace packages & Vitest/Jest related tests, Python transitive import-graph tests, and Rust cargo-workspace crate graphs (changed crates + dependents via `-p`). Automatically escalates to a full-suite run when critical manifests (`go.mod`, `package.json`, `tsconfig.json`, `pyproject.toml`, `Cargo.toml`) or deleted packages require it.
-2. **Polyglot & Monorepo Zero-Config** — Detects root and nested workspaces (`apps/*`, `services/*`, `packages/*`, `backend/`, `frontend/`, `web/`, `api/`, `src-tauri/`) across **Go, Node/TypeScript, Python, and Rust** with per-check `working_dir` isolation.
+1. **Diff-Aware + Transitive Dependency Graph** — Inspects staged, unstaged, untracked, **deleted**, and `--base <ref>` changes; resolves affected Go packages **plus full transitive reverse-importers** via stdlib `go/parser` (including `go.work` multi-module repos), Node/TS imports across `package.json` `workspaces` and `pnpm-workspace.yaml` (with `tsconfig` `extends` chains and Vitest/Jest related tests), Python transitive import graphs (including `src` layouts, string references, and directory-scoped nested `conftest.py`), and Rust Cargo workspaces (`scope: changed_crates`, `{{crates}}` expanding `-p` for changed crates and transitive dependents). Escalates to a full-suite run when critical manifests (`go.mod`, `package.json`, `tsconfig*.json`, `pyproject.toml`, `tox.ini`, `setup.cfg`, `Cargo.toml`, `rust-toolchain*`, `.cargo/config*`, root lint/test configs) or deleted packages require it.
+2. **Polyglot & Monorepo Zero-Config + Argv-Based Parsers** — Detects root and nested workspaces (`apps/*`, `services/*`, `packages/*`, `backend/`, `frontend/`, `web/`, `api/`, `src-tauri/`) across **Go, Node/TypeScript, Python, and Rust** with per-check `working_dir` isolation and explicit check `kind` (`test`, `lint`, `typecheck`, `build`). Selects parsers by tokenizing `argv` (handling wrappers like `npx`, `pnpm --filter … exec`, `uv run`, `sh -c`, `docker run` without matching path substrings), including `pyright`, `biome`, `oxlint`, `nextest`, `node-test` (`node:test`), `bun-test` (`bun test`), and `junit-xml` (JUnit XML) with CRLF normalization.
 3. **Warm Docker Sandbox + Lockfile Hash Sync** — Keeps a per-repo background container (`quench-warm-<hash8>`) alive with named dependency cache volumes (`/go/pkg/mod`, `node_modules`, `pip`, `cargo/registry`). Hashes lockfiles so dependency installs run **only** when lockfiles actually change, and supports post-sync `network: none` isolation.
-4. **Token-Lean Output Contract + Compression Stats** — Swallows passing test noise, strips ANSI codes, deduplicates diagnostics, caps output at 10 unique failures (`file`, `line`, `symbol`, `message`, `suggested_scope`, `raw_excerpt`), and reports exact `output_stats` (`raw_bytes`, `report_bytes`, `reduction_pct`).
-5. **One-Command MCP Onboarding** — Native `stdio` MCP server (`quench mcp`) with `quench mcp install --client claude|codex|cursor|opencode` and `quench doctor`.
+4. **Token-Lean Output + Retries, Audit & Stats** — Swallows passing test noise, strips ANSI codes, deduplicates diagnostics, caps output at 10 unique failures (`file`, `line`, `symbol`, `message`, `suggested_scope`, `raw_excerpt`), and reports exact `output_stats` (`raw_bytes`, `report_bytes`, `reduction_pct`). Supports `retries` / `default_retries` (0–3) for `test`-kind checks with `[PASS~]` flaky-pass reporting, `--audit` false-negative measurement (`narrow_reason`) against a forced full-suite run, `[ENV]` environmental/missing-tool failure classification (`env_failures`), and `quench stats` telemetry.
+5. **Concurrent MCP Server + One-Command Onboarding** — Native `stdio` MCP server (`quench mcp`) handling up to 4 concurrent tool calls with `notifications/cancelled` process-tree cancellation (local and warm Docker) and per-check `notifications/progress`, `explain_scope`, `get_last_report`, `quench mcp install --client claude|codex|cursor|opencode`, and `quench doctor`.
 
 ---
 
@@ -91,6 +91,9 @@ quench run
 quench run --local --fix
 quench run --local --changed-lines-only --compact
 
+# Re-run failing test-kind checks up to 2 times and report fail-then-pass as flaky ([PASS~])
+quench run --retries 2
+
 # Emit token-lean JSON, SARIF 2.1.0, or GitHub Actions annotations
 quench run --base main --format json
 # Read config from another git ref (e.g. older branches/worktrees) or override timeout
@@ -128,13 +131,13 @@ quench warm gc
 ## MCP Setup for Coding Agents
 
 `quench mcp` exposes five tools over `stdio` JSON-RPC 2.0 (all supporting optional `project_dir`, confined to the startup workspace root unless `--allow-dir` / `QUENCH_MCP_ALLOW_DIRS` is set):
-- `verify_changes` (`project_dir`, `base_ref`, `checks`, `mode`, `fail_fast`, `fix`, `compact`, `config`, `timeout`, `audit`)
+- `verify_changes` (`project_dir`, `base_ref`, `checks`, `mode`, `fail_fast`, `changed_lines_only`, `no_cache`, `fix`, `compact`, `config`, `timeout`, `audit`)
 - `sandbox_status` (`project_dir`)
 - `sandbox_reset` (`project_dir`, `purge_cache`)
 - `explain_scope` (`project_dir`, `base_ref`, `checks`, `config`) — resolver dry run: which checks would run and why
 - `get_last_report` (`project_dir`)
 
-Requests run concurrently; `notifications/cancelled` stops a run and kills its process tree, and a `progressToken` yields per-check `notifications/progress`.
+Requests run concurrently (up to 4 tool calls at once); `notifications/cancelled` stops a run and kills its process tree, and a `progressToken` yields per-check `notifications/progress`.
 
 ### One-Command Registration
 
@@ -181,11 +184,15 @@ claude mcp add quench -- quench mcp
     {
       "name": "vet",
       "status": "passed",
+      "scope": "targeted",
+      "scope_reason": "changed packages (1)",
       "duration_ms": 180
     },
     {
       "name": "test",
       "status": "failed",
+      "scope": "targeted",
+      "scope_reason": "changed packages + reverse importers",
       "duration_ms": 460,
       "failures": [
         {
@@ -198,9 +205,15 @@ claude mcp add quench -- quench mcp
         }
       ]
     }
-  ]
+  ],
+  "audit": {
+    "false_negatives": [],
+    "env_failures": []
+  }
 }
 ```
+
+When `--audit` (or MCP `audit: true`) is enabled, the optional `audit` object reports missed full-suite failures in `false_negatives` (with `narrow_reason`) and missing-tool or environment failures in `env_failures` (`[ENV]`).
 
 ---
 
@@ -241,8 +254,10 @@ sandbox:
     - /workspace/node_modules
 default_timeout: 120s # optional: default per-check timeout (default 120s)
 max_parallel: 2   # optional: max concurrent checks per wave (0 = unlimited)
+default_retries: 0 # optional: retry count (0-3) for test checks that omit retries
 checks:
   - name: web-typecheck
+    kind: typecheck
     working_dir: apps/web
     command: "npx tsc --noEmit"
     scope: project
@@ -250,14 +265,29 @@ checks:
     timeout: 45s
     extensions: [".ts", ".tsx"]
   - name: api-test
+    kind: test
     working_dir: services/api
     command: "go test -json {{packages}}"
     scope: changed_packages
     stack: go
     parser: go-test
+    retries: 1
     env:
       CGO_ENABLED: "1"
     extensions: [".go"]
+```
+
+For a Rust Cargo workspace, scope checks to changed crates and their transitive workspace dependents (`-p` per crate):
+
+```yaml
+checks:
+  - name: rust-test
+    kind: test
+    command: "cargo test {{crates}}"
+    scope: changed_crates
+    stack: rust
+    retries: 1
+    extensions: [".rs"]
 ```
 
 ---
