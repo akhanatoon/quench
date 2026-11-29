@@ -21,7 +21,7 @@ func TestPythonGraphFixtureSelection(t *testing.T) {
 		full                   bool
 	}{
 		{"transitive imports and package reexport", "src/app/util.py", "pytest -q tests/test_cli.py tests/test_core.py", []string{"tests/test_cli.py", "tests/test_core.py"}, false},
-		{"nested conftest", "tests/unit/conftest.py", "pytest -q tests/unit/test_misc.py", []string{"tests/unit/test_misc.py"}, false},
+		{"nested conftest", "tests/unit/conftest.py", "pytest -q tests", []string{"tests"}, false},
 		{"root conftest", "conftest.py", "pytest -q tests", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

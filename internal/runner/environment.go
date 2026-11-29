@@ -15,7 +15,7 @@ const (
 	environmentalCGO
 )
 
-func environmentalOutputRule(output string) environmentalRule {
+func environmentalOutputRule(output, command string) environmentalRule {
 	output = strings.ReplaceAll(parser.StripANSI(output), "\r", "\n")
 	for count := 0; count < 5 && output != ""; {
 		var line string
@@ -27,7 +27,6 @@ func environmentalOutputRule(output string) environmentalRule {
 		count++
 		nodeBin := strings.Contains(line, "node_modules/.bin") || strings.Contains(line, "node_modules\\.bin")
 		shell := strings.HasPrefix(line, "sh:") || strings.HasPrefix(line, "bash:") || strings.HasPrefix(line, "/bin/sh:") || strings.HasPrefix(line, "zsh:")
-		npm := strings.HasPrefix(line, "npm err!") || strings.HasPrefix(line, "npm error") || strings.HasPrefix(line, "npx:")
 		missingModule := strings.Contains(line, "cannot find module")
 		notFound := strings.Contains(line, "not found")
 		switch {
@@ -37,10 +36,7 @@ func environmentalOutputRule(output string) environmentalRule {
 			return environmentalCGO
 		case strings.Contains(line, "is not recognized as an internal or external command"),
 			strings.Contains(line, "executable file not found in $path"),
-			shell && notFound,
-			npm && missingModule,
-			strings.Contains(line, "npm err! missing script"),
-			strings.Contains(line, "npm error missing script"),
+			shell && notFound && !repoRelativeProgram(command),
 			strings.Contains(line, "could not determine executable to run"),
 			strings.Contains(line, "modulenotfounderror: no module named 'pytest'"),
 			strings.Contains(line, "modulenotfounderror: no module named pytest"):
@@ -50,30 +46,37 @@ func environmentalOutputRule(output string) environmentalRule {
 	return environmentalNone
 }
 
-func matchEnvironmentalRule(code int, output string) environmentalRule {
-	if code == 127 || code == 9009 {
+func matchEnvironmentalRule(code int, output, command string) environmentalRule {
+	if (code == 127 || code == 9009) && !repoRelativeProgram(command) {
 		return environmentalTool
 	}
-	return environmentalOutputRule(output)
+	return environmentalOutputRule(output, command)
+}
+
+func repoRelativeProgram(command string) bool {
+	program := parser.FirstProgram(command)
+	return strings.HasPrefix(program, ".") || strings.ContainsAny(program, `/\`)
 }
 
 // IsEnvironmental identifies the explicitly supported environment failure signatures.
-func IsEnvironmental(code int, output, _ string) bool {
-	return matchEnvironmentalRule(code, output) != environmentalNone
+func IsEnvironmental(code int, output, command string) bool {
+	return matchEnvironmentalRule(code, output, command) != environmentalNone
 }
 
 // EnvironmentalHint supplies a hint for reports that lack saved match information.
 func EnvironmentalHint(command string, failures []Failure) string {
 	for _, f := range failures {
-		if rule := environmentalOutputRule(f.RawExcerpt + "\n" + f.Message); rule != environmentalNone {
+		if rule := environmentalOutputRule(f.RawExcerpt+"\n"+f.Message, command); rule != environmentalNone {
 			return hintForEnvironmentalRule(rule, command)
 		}
 	}
-	return hintForEnvironmentalRule(environmentalTool, command)
+	return ""
 }
 
 func hintForEnvironmentalRule(rule environmentalRule, command string) string {
 	switch rule {
+	case environmentalNone:
+		return ""
 	case environmentalNodeModules:
 		return "run npm ci"
 	case environmentalCGO:
@@ -86,5 +89,5 @@ func hintForEnvironmentalRule(rule environmentalRule, command string) string {
 }
 
 func environmentalHintForOutput(code int, command, output string) string {
-	return hintForEnvironmentalRule(matchEnvironmentalRule(code, output), command)
+	return hintForEnvironmentalRule(matchEnvironmentalRule(code, output, command), command)
 }

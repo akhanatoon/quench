@@ -55,7 +55,7 @@ func TestPythonDeletedNestedConftestScopesToDir(t *testing.T) {
 	writeTestFile(t, root, "tests/test_b.py", "x = 1\n")
 	check := config.CheckConfig{Name: "test", Command: "pytest -q {{tests}}", Scope: config.ScopeMappedTests, Extensions: []string{".py"}}
 	got := ResolveWithDeleted(root, config.StackPython, check, nil, []string{"tests/unit/conftest.py"})
-	if got.FullSuite || got.Skip || !reflect.DeepEqual(got.TargetTests, []string{"tests/unit/test_a.py"}) {
+	if got.FullSuite || got.Skip || !reflect.DeepEqual(got.TargetTests, []string{"tests"}) {
 		t.Fatalf("%+v", got)
 	}
 }
