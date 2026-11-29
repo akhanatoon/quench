@@ -28,6 +28,9 @@ type CheckResult struct {
 	FilteredOut    int       `json:"filtered_out,omitempty"`
 	TruncatedCount int       `json:"truncated_count,omitempty"`
 	Failures       []Failure `json:"failures,omitempty"`
+	Flaky          bool      `json:"flaky,omitempty"`
+	Attempts       int       `json:"attempts,omitempty"`
+	FlakyFailures  []Failure `json:"flaky_failures,omitempty"`
 }
 
 type Summary struct {

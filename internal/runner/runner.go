@@ -28,6 +28,8 @@ type Options struct {
 	Fix              bool
 	Compact          bool
 	ForceFull        bool
+	// RetriesOverride, when non-nil, replaces configured retries for retry-eligible checks.
+	RetriesOverride *int
 }
 
 // Run executes diff-aware checks against sb in parallel while preserving configured check order.
@@ -226,19 +228,40 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 							}
 						}
 					}
-					var (
-						execRes sandbox.ExecResult
-						execErr error
-					)
-					if envSB, ok := sb.(sandbox.EnvAwareSandbox); ok && (len(plan.cfg.Env) > 0 || plan.cfg.Image != "") {
-						execRes, execErr = envSB.ExecWithEnv(runCtx, plan.resolved.WorkingDir, plan.cfg.Image, plan.resolved.Command, plan.cfg.Env, plan.cfg.ParsedTimeout())
-					} else if imgSB, ok := sb.(sandbox.ImageAwareSandbox); ok && plan.cfg.Image != "" {
-						execRes, execErr = imgSB.ExecWithImage(runCtx, plan.resolved.WorkingDir, plan.cfg.Image, plan.resolved.Command, plan.cfg.ParsedTimeout())
-					} else {
-						execRes, execErr = sb.Exec(runCtx, plan.resolved.WorkingDir, plan.resolved.Command, plan.cfg.ParsedTimeout())
+					execute := func() (sandbox.ExecResult, error) {
+						var (
+							res sandbox.ExecResult
+							err error
+						)
+						if envSB, ok := sb.(sandbox.EnvAwareSandbox); ok && (len(plan.cfg.Env) > 0 || plan.cfg.Image != "") {
+							res, err = envSB.ExecWithEnv(runCtx, plan.resolved.WorkingDir, plan.cfg.Image, plan.resolved.Command, plan.cfg.Env, plan.cfg.ParsedTimeout())
+						} else if imgSB, ok := sb.(sandbox.ImageAwareSandbox); ok && plan.cfg.Image != "" {
+							res, err = imgSB.ExecWithImage(runCtx, plan.resolved.WorkingDir, plan.cfg.Image, plan.resolved.Command, plan.cfg.ParsedTimeout())
+						} else {
+							res, err = sb.Exec(runCtx, plan.resolved.WorkingDir, plan.resolved.Command, plan.cfg.ParsedTimeout())
+						}
+						totalRawBytes.Add(int64(len(res.Combined)))
+						return res, err
+					}
+					execRes, execErr := execute()
+
+					// Retry failing test checks; timeouts, execution errors and cancellation are never retried.
+					attempts := 1
+					retryBudget := effectiveRetries(cfg, plan.cfg, opts)
+					var firstFail *sandbox.ExecResult
+					for attempts <= retryBudget && execErr == nil && !execRes.TimedOut && execRes.ExitCode != 0 && runCtx.Err() == nil {
+						if firstFail == nil {
+							first := execRes
+							firstFail = &first
+						}
+						execRes, execErr = execute()
+						attempts++
+					}
+					attemptsField := 0
+					if attempts > 1 {
+						attemptsField = attempts
 					}
 					dur := time.Since(cStart).Milliseconds()
-					totalRawBytes.Add(int64(len(execRes.Combined)))
 
 					setStatus := func(st string) {
 						statusMu.Lock()
@@ -254,6 +277,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 							WorkingDir: plan.resolved.WorkingDir,
 							DurationMs: dur,
 							Command:    plan.resolved.Command,
+							Attempts:   attemptsField,
 							Failures: []Failure{
 								{
 									Message:    fmt.Sprintf("execution error: %v", execErr),
@@ -276,6 +300,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 							WorkingDir: plan.resolved.WorkingDir,
 							DurationMs: dur,
 							Command:    plan.resolved.Command,
+							Attempts:   attemptsField,
 							Failures: []Failure{
 								{
 									Message:    fmt.Sprintf("check timed out after %s", plan.cfg.ParsedTimeout()),
@@ -290,32 +315,42 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						return
 					}
 
+					parseRoot := absDir
+					if plan.resolved.WorkingDir != "" {
+						parseRoot = filepath.Join(absDir, filepath.FromSlash(plan.resolved.WorkingDir))
+					}
+					parseFailures := func(combined string) ([]Failure, int) {
+						failures, truncated := parser.Parse(plan.cfg.Parser, plan.resolved.Command, parseRoot, combined)
+						// Prefix Failure.File with WorkingDir so agents always get repo-root-relative paths
+						if plan.resolved.WorkingDir != "" {
+							prefix := strings.TrimSuffix(plan.resolved.WorkingDir, "/") + "/"
+							for i := range failures {
+								if failures[i].File != "" && !strings.HasPrefix(failures[i].File, prefix) {
+									failures[i].File = prefix + failures[i].File
+								}
+							}
+						}
+						return failures, truncated
+					}
 					if execRes.ExitCode == 0 {
-						results[plan.index] = CheckResult{
+						passed := CheckResult{
 							Name:       plan.cfg.Name,
 							Status:     StatusPassed,
 							Fixed:      fixed,
 							WorkingDir: plan.resolved.WorkingDir,
 							DurationMs: dur,
 						}
+						if firstFail != nil {
+							passed.Flaky = true
+							passed.Attempts = attempts
+							passed.FlakyFailures, _ = parseFailures(firstFail.Combined)
+						}
+						results[plan.index] = passed
 						setStatus(StatusPassed)
 						return
 					}
 
-					parseRoot := absDir
-					if plan.resolved.WorkingDir != "" {
-						parseRoot = filepath.Join(absDir, filepath.FromSlash(plan.resolved.WorkingDir))
-					}
-					failures, truncated := parser.Parse(plan.cfg.Parser, plan.resolved.Command, parseRoot, execRes.Combined)
-					// Prefix Failure.File with WorkingDir so agents always get repo-root-relative paths
-					if plan.resolved.WorkingDir != "" {
-						prefix := strings.TrimSuffix(plan.resolved.WorkingDir, "/") + "/"
-						for i := range failures {
-							if failures[i].File != "" && !strings.HasPrefix(failures[i].File, prefix) {
-								failures[i].File = prefix + failures[i].File
-							}
-						}
-					}
+					failures, truncated := parseFailures(execRes.Combined)
 					filteredOut := 0
 					if opts.ChangedLinesOnly && !opts.ForceFull && isLinterCheck(plan.cfg) && len(hunkRanges) > 0 && len(failures) > 0 {
 						var kept []Failure
@@ -376,6 +411,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						WorkingDir:     plan.resolved.WorkingDir,
 						DurationMs:     dur,
 						Command:        plan.resolved.Command,
+						Attempts:       attemptsField,
 						FilteredOut:    filteredOut,
 						TruncatedCount: truncated,
 						Failures:       failures,
@@ -476,13 +512,44 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 		}
 	}
 
-	if !opts.NoCache && !opts.Fix && !opts.ForceFull && memoKey != "" && anyActive {
+	anyFlaky := false
+	for _, r := range results {
+		if r.Flaky {
+			anyFlaky = true
+		}
+	}
+	if !opts.NoCache && !opts.Fix && !opts.ForceFull && memoKey != "" && anyActive && !anyFlaky {
 		memoReport := *report
 		memoReport.Checks = results
 		SaveMemo(memoKey, &memoReport)
 	}
 
 	return report, nil
+}
+
+var testParsers = []string{"go-test", "vitest", "jest", "pytest", "rust-test", "nextest", "node-test", "bun-test", "junit-xml"}
+
+// retryEligible reports whether a check is a test check; lint, typecheck and build are never retried.
+func retryEligible(ch config.CheckConfig) bool {
+	if ch.Kind != "" {
+		return ch.Kind == config.KindTest
+	}
+	return slices.Contains(testParsers, strings.ToLower(strings.TrimSpace(ch.Parser)))
+}
+
+// effectiveRetries resolves the retry budget: CLI override, then check retries, then default_retries.
+func effectiveRetries(cfg *config.Config, ch config.CheckConfig, opts Options) int {
+	if !retryEligible(ch) {
+		return 0
+	}
+	n := cfg.DefaultRetries
+	if ch.Retries > 0 {
+		n = ch.Retries
+	}
+	if opts.RetriesOverride != nil {
+		n = *opts.RetriesOverride
+	}
+	return min(max(n, 0), config.MaxRetries)
 }
 
 func compactChecks(checks []CheckResult) []CheckResult {

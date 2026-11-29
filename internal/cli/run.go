@@ -30,6 +30,7 @@ func newRunCmd() *cobra.Command {
 		fix              bool
 		compact          bool
 		audit            bool
+		retries          int
 	)
 
 	cmd := &cobra.Command{
@@ -80,6 +81,12 @@ func newRunCmd() *cobra.Command {
 				ChangedLinesOnly: changedLinesOnly,
 				NoCache:          noCache,
 				Fix:              fix,
+			}
+			if cmd.Flags().Changed("retries") {
+				if retries < 0 || retries > config.MaxRetries {
+					return fmt.Errorf("invalid --retries %d (must be 0-%d)", retries, config.MaxRetries)
+				}
+				opts.RetriesOverride = &retries
 			}
 			report, err := runner.Run(context.Background(), cfg, sb, opts)
 			if err != nil {
@@ -146,6 +153,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&noCache, "no-cache", false, "Bypass result memoization cache")
 	cmd.Flags().BoolVar(&fix, "fix", false, "Run configured auto-fix commands before verification")
 	cmd.Flags().BoolVar(&compact, "compact", false, "Omit skipped checks from report output")
+	cmd.Flags().IntVar(&retries, "retries", 0, "Re-run failing test checks up to N times (0-3) to detect flaky tests; overrides config")
 	cmd.Flags().BoolVar(&audit, "audit", false, "Also run the full suite and report checks the diff-scoped run missed")
 
 	return cmd
@@ -173,6 +181,10 @@ func printHumanReport(cmd *cobra.Command, r *runner.RunReport) {
 		}
 		switch ch.Status {
 		case runner.StatusPassed:
+			if ch.Flaky {
+				fmt.Fprintf(out, "  [PASS~] %-11s (%dms, flaky: passed on attempt %d)%s\n", ch.Name, ch.DurationMs, ch.Attempts, fixTag)
+				break
+			}
 			fmt.Fprintf(out, "  [PASS] %-12s (%dms)%s\n", ch.Name, ch.DurationMs, fixTag)
 		case runner.StatusPassedWithFiltered:
 			fmt.Fprintf(out, "  [PASS*] %-11s (%dms, %d legacy lint issues outside diff filtered)%s\n", ch.Name, ch.DurationMs, ch.FilteredOut, fixTag)
@@ -180,7 +192,11 @@ func printHumanReport(cmd *cobra.Command, r *runner.RunReport) {
 			shownSkipped++
 			fmt.Fprintf(out, "  [SKIP] %-12s (%s)\n", ch.Name, ch.SkipReason)
 		case runner.StatusFailed:
-			fmt.Fprintf(out, "  [FAIL] %-12s (%dms)%s\n", ch.Name, ch.DurationMs, fixTag)
+			attemptTag := ""
+			if ch.Attempts > 1 {
+				attemptTag = fmt.Sprintf(" after %d attempts", ch.Attempts)
+			}
+			fmt.Fprintf(out, "  [FAIL] %-12s (%dms%s)%s\n", ch.Name, ch.DurationMs, attemptTag, fixTag)
 			for _, f := range ch.Failures {
 				loc := f.File
 				if loc != "" && f.Line > 0 {
