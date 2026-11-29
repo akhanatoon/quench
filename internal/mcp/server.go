@@ -150,6 +150,9 @@ func requestIDKey(raw json.RawMessage) string {
 	return buf.String()
 }
 
+// drainTimeout caps how long Serve waits for in-flight requests after stdin EOF.
+var drainTimeout = 30 * time.Second
+
 // Serve runs the JSON-RPC 2.0 MCP loop over in/out until EOF or ctx cancellation.
 //
 // tools/call requests run concurrently (bounded by maxConcurrentToolCalls) so ping and
@@ -193,10 +196,26 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			return
 		}
 		mu.Lock()
-		if writeErr == nil {
+		first := writeErr == nil
+		if first {
 			writeErr = err
 		}
 		mu.Unlock()
+		if first {
+			// The client is gone: stop doing work nobody can receive.
+			cancelAll()
+		}
+	}
+	// drain waits for in-flight requests, cancelling them if they outlast the cap.
+	drain := func() {
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(drainTimeout):
+			cancelAll()
+			<-done
+		}
 	}
 
 	for {
@@ -208,7 +227,7 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			return ctx.Err()
 		case l, ok := <-lines:
 			if !ok {
-				wg.Wait()
+				drain()
 				mu.Lock()
 				defer mu.Unlock()
 				if writeErr != nil {
@@ -265,6 +284,16 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		inf := &inflightRequest{ctx: rctx, cancel: cancel}
 		key := requestIDKey(req.ID)
 		mu.Lock()
+		if _, dup := inflight[key]; dup {
+			mu.Unlock()
+			cancel()
+			setWriteErr(s.writeResponse(out, rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32600, Message: "duplicate request id in flight"},
+			}))
+			continue
+		}
 		inflight[key] = inf
 		mu.Unlock()
 

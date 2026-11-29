@@ -528,3 +528,35 @@ func TestStatusInfoFromInspect(t *testing.T) {
 		t.Errorf("expected stopped state with empty uptime, got state=%q uptime=%q", stopped.State, stopped.Uptime)
 	}
 }
+
+func TestTrackedCommandConstruction(t *testing.T) {
+	cmd := trackedCommand(`export PATH="$PATH:/x"; echo 'it'"'"'s' && go test ./...`, "tok123")
+	if !strings.Contains(cmd, "/tmp/quench-run-tok123.pid") {
+		t.Fatalf("pid file missing: %s", cmd)
+	}
+	if !strings.Contains(cmd, "command -v setsid") || !strings.Contains(cmd, "exec setsid sh -c ") || !strings.Contains(cmd, "else exec sh -c ") {
+		t.Fatalf("setsid detection/fallback missing: %s", cmd)
+	}
+	// The original command must be embedded only inside single quotes: no raw unquoted copy.
+	if strings.Contains(strings.ReplaceAll(cmd, shSingleQuote("echo $$ > /tmp/quench-run-tok123.pid; "+`export PATH="$PATH:/x"; echo 'it'"'"'s' && go test ./...`+"; rc=$?; rm -f /tmp/quench-run-tok123.pid; exit $rc"), ""), "go test") {
+		t.Fatalf("command leaked outside quoting: %s", cmd)
+	}
+	if got := shSingleQuote("a'b"); got != `'a'\''b'` {
+		t.Fatalf("shSingleQuote = %s", got)
+	}
+}
+
+func TestKillCommandTargetsOnlyTokenPid(t *testing.T) {
+	k := killCommand("tok123")
+	for _, want := range []string{"cat /tmp/quench-run-tok123.pid", "kill -TERM -$p", "kill -TERM $p", "kill -KILL -$p", "rm -f /tmp/quench-run-tok123.pid"} {
+		if !strings.Contains(k, want) {
+			t.Fatalf("kill script missing %q: %s", want, k)
+		}
+	}
+	if strings.Contains(k, "pkill") || strings.Contains(k, "kill -9 -1") || strings.Contains(k, "killall") {
+		t.Fatalf("kill script must not be broad: %s", k)
+	}
+	if newRunToken() == newRunToken() {
+		t.Fatal("tokens must be unique")
+	}
+}

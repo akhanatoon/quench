@@ -41,12 +41,21 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// shq double-quotes a path for sh -c. Windows runs "cmd /C", where Go's argument escaping
+// breaks embedded double quotes, so paths are passed verbatim there (asyncRepo skips on spaces).
+func shq(p string) string {
+	if runtime.GOOS == "windows" {
+		return p
+	}
+	return `"` + p + `"`
+}
+
 // asyncRepo creates a git repo with a quench.yaml (local mode, generic stack) whose checks
 // are the given name -> command pairs, plus an uncommitted change so checks are not skipped.
 func asyncRepo(t *testing.T, checks [][2]string) string {
 	t.Helper()
-	if strings.Contains(sleeperBin, " ") {
-		t.Skip("sleeper path contains spaces")
+	if runtime.GOOS == "windows" && strings.Contains(sleeperBin+t.TempDir(), " ") {
+		t.Skip("cmd /C cannot run quoted paths with spaces on Windows")
 	}
 	t.Setenv("QUENCH_HISTORY_DIR", t.TempDir())
 	dir := t.TempDir()
@@ -195,7 +204,7 @@ func waitFile(t *testing.T, path string, timeout time.Duration) {
 
 func TestPingAndCancelWhileVerifyRuns(t *testing.T) {
 	beat := filepath.Join(t.TempDir(), "beat")
-	repo := asyncRepo(t, [][2]string{{"slow", fmt.Sprintf(`%s 30000 %s`, sleeperBin, beat)}})
+	repo := asyncRepo(t, [][2]string{{"slow", fmt.Sprintf(`%s 30000 %s`, shq(sleeperBin), shq(beat))}})
 	c := startClient(t, repo)
 
 	c.call(10, "verify_changes", map[string]any{"project_dir": repo, "mode": "local", "no_cache": true}, nil)
@@ -246,9 +255,9 @@ func TestPingAndCancelWhileVerifyRuns(t *testing.T) {
 
 func TestProgressNotificationsOrdered(t *testing.T) {
 	repo := asyncRepo(t, [][2]string{
-		{"a", sleeperBin + " 100"},
-		{"b", sleeperBin + " 600"},
-		{"c", sleeperBin + " 1100"},
+		{"a", shq(sleeperBin) + " 100"},
+		{"b", shq(sleeperBin) + " 600"},
+		{"c", shq(sleeperBin) + " 1100"},
 	})
 	c := startClient(t, repo)
 	c.call(20, "verify_changes", map[string]any{"project_dir": repo, "mode": "local", "no_cache": true}, map[string]any{"progressToken": "tok-1"})
@@ -287,7 +296,7 @@ func TestProgressNotificationsOrdered(t *testing.T) {
 
 func TestExplainScopeDoesNotExecute(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "marker")
-	repo := asyncRepo(t, [][2]string{{"never", fmt.Sprintf("%s mark %s", sleeperBin, marker)}})
+	repo := asyncRepo(t, [][2]string{{"never", fmt.Sprintf("%s mark %s", shq(sleeperBin), shq(marker))}})
 	c := startClient(t, repo)
 	c.call(30, "explain_scope", map[string]any{"project_dir": repo}, nil)
 	resp, _ := c.waitResponse(30, 10*time.Second)
@@ -318,7 +327,7 @@ func TestExplainScopeDoesNotExecute(t *testing.T) {
 }
 
 func TestGetLastReport(t *testing.T) {
-	repo := asyncRepo(t, [][2]string{{"quick", sleeperBin + " 10"}})
+	repo := asyncRepo(t, [][2]string{{"quick", shq(sleeperBin) + " 10"}})
 	c := startClient(t, repo)
 
 	c.call(40, "get_last_report", map[string]any{"project_dir": repo}, nil)
@@ -347,5 +356,73 @@ func TestGetLastReport(t *testing.T) {
 	}
 	if last.Status != verified.Status || last.Summary != verified.Summary || len(last.Checks) != 1 {
 		t.Fatalf("last report %+v does not match verify report %+v", last, verified)
+	}
+}
+
+func TestDuplicateInFlightIDRejected(t *testing.T) {
+	beat := filepath.Join(t.TempDir(), "beat")
+	repo := asyncRepo(t, [][2]string{{"slow", fmt.Sprintf(`%s 30000 %s`, shq(sleeperBin), shq(beat))}})
+	c := startClient(t, repo)
+	args := map[string]any{"project_dir": repo, "mode": "local", "no_cache": true}
+
+	c.call(7, "verify_changes", args, nil)
+	waitFile(t, beat, 10*time.Second)
+	c.call(7, "verify_changes", args, nil)
+	resp, _ := c.waitResponse(7, 5*time.Second)
+	errObj, ok := resp["error"].(map[string]any)
+	if !ok || int(errObj["code"].(float64)) != -32600 || errObj["message"] != "duplicate request id in flight" {
+		t.Fatalf("want -32600 duplicate error, got %+v", resp)
+	}
+
+	// The original request must still be cancellable (map entry not overwritten).
+	c.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": 7}})
+}
+
+func TestEOFDrainCapCancelsInFlight(t *testing.T) {
+	defer mcp.SetDrainTimeout(300 * time.Millisecond)()
+	beat := filepath.Join(t.TempDir(), "beat")
+	repo := asyncRepo(t, [][2]string{{"slow", fmt.Sprintf(`%s 30000 %s`, shq(sleeperBin), shq(beat))}})
+	req, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{
+		"name": "verify_changes", "arguments": map[string]any{"project_dir": repo, "mode": "local", "no_cache": true}}})
+	srv := mcp.NewServerWithAllowedRoots(repo, "test", []string{repo})
+	var out strings.Builder
+	done := make(chan struct{})
+	go func() {
+		_ = srv.Serve(context.Background(), strings.NewReader(string(req)+"\n"), &out)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Serve did not return after the drain cap")
+	}
+	if strings.Contains(out.String(), `"id":1`) {
+		t.Fatalf("cancelled request must not get a response: %s", out.String())
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestWriteErrorCancelsInFlight(t *testing.T) {
+	beat := filepath.Join(t.TempDir(), "beat")
+	repo := asyncRepo(t, [][2]string{{"slow", fmt.Sprintf(`%s 30000 %s`, shq(sleeperBin), shq(beat))}})
+	call, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{
+		"name": "verify_changes", "arguments": map[string]any{"project_dir": repo, "mode": "local", "no_cache": true}}})
+	// Feed the call, wait for the check to start, then send garbage so a (failing) write happens.
+	pr, pw := io.Pipe()
+	srv := mcp.NewServerWithAllowedRoots(repo, "test", []string{repo})
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(context.Background(), pr, failWriter{}) }()
+	_, _ = pw.Write(append(call, '\n'))
+	waitFile(t, beat, 10*time.Second)
+	_, _ = pw.Write([]byte("not json\n"))
+	// EOF now: without cancel-on-write-error Serve would wait out the 30s drain cap.
+	_ = pw.Close()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("in-flight work not cancelled after write error")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -364,6 +365,44 @@ func dockerExecArgs(containerName string, wrapped string, env map[string]string)
 	return args
 }
 
+func runPidFile(token string) string { return "/tmp/quench-run-" + token + ".pid" }
+
+func newRunToken() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
+}
+
+func shSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// trackedCommand wraps an in-container command so its pid is recorded in a
+// per-run pid file. When setsid exists the command runs in its own session so
+// the whole process group can be killed; otherwise only the pid is tracked.
+func trackedCommand(command, token string) string {
+	f := runPidFile(token)
+	inner := shSingleQuote("echo $$ > " + f + "; " + command + "; rc=$?; rm -f " + f + "; exit $rc")
+	return "if command -v setsid >/dev/null 2>&1; then exec setsid sh -c " + inner + "; else exec sh -c " + inner + "; fi"
+}
+
+// killCommand is the in-container script that terminates the run recorded in
+// the pid file (process group first, falling back to the pid) and removes it.
+func killCommand(token string) string {
+	f := runPidFile(token)
+	return "p=$(cat " + f + " 2>/dev/null); [ -n \"$p\" ] || exit 0; " +
+		"kill -TERM -$p 2>/dev/null || kill -TERM $p 2>/dev/null; sleep 1; " +
+		"kill -KILL -$p 2>/dev/null || kill -KILL $p 2>/dev/null; rm -f " + f
+}
+
+func killInContainer(containerName, token string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "docker", "exec", containerName, "sh", "-c", killCommand(token)).Run()
+}
+
 func (d *DockerSandbox) execRaw(ctx context.Context, command string, timeout time.Duration) (ExecResult, error) {
 	return d.execRawWithEnv(ctx, command, nil, timeout)
 }
@@ -377,8 +416,15 @@ func (d *DockerSandbox) execRawWithEnv(ctx context.Context, command string, env 
 
 	// Ensure /usr/local/go/bin and localvenv/node_modules/.bin are reachable inside alpine/slim images
 	wrapped := "export PATH=\"/workspace/node_modules/.bin:/root/.local/bin:/usr/local/go/bin:$PATH\"; " + command
-	cmd := exec.CommandContext(tctx, "docker", dockerExecArgs(d.containerName, wrapped, env)...)
+	token := newRunToken()
+	cmd := exec.CommandContext(tctx, "docker", dockerExecArgs(d.containerName, trackedCommand(wrapped, token), env)...)
 	cmd.WaitDelay = 2 * time.Second
+	// The warm container is shared across concurrent checks, so cancelling must
+	// only kill this run's process (group), never everything in the container.
+	cmd.Cancel = func() error {
+		killInContainer(d.containerName, token)
+		return cmd.Process.Kill()
+	}
 
 	var stdout, stderr, combined bytes.Buffer
 	cmd.Stdout = &multiWriter{a: &stdout, b: &combined}
