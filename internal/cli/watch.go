@@ -33,6 +33,9 @@ var watchIgnoredDirs = map[string]struct{}{
 	"__pycache__":  {},
 }
 
+// watchNotifyContext is a test seam so tests can cancel the watch loop without OS signals.
+var watchNotifyContext = signal.NotifyContext
+
 func newWatchCmd() *cobra.Command {
 	var (
 		baseRef    string
@@ -77,7 +80,7 @@ func newWatchCmd() *cobra.Command {
 				sb = sandbox.NewDockerPool(projectDir, cfg)
 			}
 
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			ctx, stop := watchNotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
 			out := cmd.OutOrStdout()
