@@ -52,8 +52,6 @@ var stackCriticalFiles = map[config.StackType]map[string]bool{
 		"yarn.lock":           true,
 		"bun.lock":            true,
 		"bun.lockb":           true,
-		"tsconfig.json":       true,
-		"tsconfig.base.json":  true,
 	},
 	config.StackPython: {
 		"pyproject.toml":   true,
@@ -68,12 +66,37 @@ var stackCriticalFiles = map[config.StackType]map[string]bool{
 	},
 }
 
+// nodeRootCriticalFile matches repository-root configuration that can affect
+// every workspace package. It must receive a repository-relative path.
+func nodeRootCriticalFile(f string) bool {
+	if path.Dir(f) != "." {
+		return false
+	}
+	for _, pattern := range []string{"eslint.config.*", ".eslintrc*", "vitest.workspace.*", "vitest.config.*", "jest.config.*", "babel.config.*"} {
+		if matched, _ := path.Match(pattern, f); matched {
+			return true
+		}
+	}
+	switch f {
+	case "turbo.json", "nx.json", ".npmrc", ".nvmrc", "tsconfig.json", "tsconfig.base.json":
+		return true
+	}
+	return false
+}
+
 // CheckCriticalTrigger reports whether any changed file forces a full-suite verification run.
 func CheckCriticalTrigger(stack config.StackType, changedFiles []string) (bool, string) {
+	return checkCriticalTrigger(stack, changedFiles, true)
+}
+
+func checkCriticalTrigger(stack config.StackType, changedFiles []string, repoRelative bool) (bool, string) {
 	stackMap := stackCriticalFiles[stack]
 	for _, f := range changedFiles {
 		base := path.Base(f)
 		if globalCriticalFiles[f] || globalCriticalFiles[base] {
+			return true, f
+		}
+		if repoRelative && stack == config.StackNode && nodeRootCriticalFile(f) {
 			return true, f
 		}
 		if stackMap != nil && (stackMap[f] || stackMap[base]) {
@@ -115,6 +138,21 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 	var workspace *jsWorkspace
 	if effectiveStack == config.StackNode {
 		workspace = loadJSWorkspace(repoDir)
+		allChanged := append(append([]string(nil), changedFiles...), deletedFiles...)
+		changedFiles = append(append([]string(nil), changedFiles...), jsExternalImporterSeeds(repoDir, workspace, allChanged)...)
+	}
+	if effectiveStack == config.StackNode {
+		for _, entry := range []struct {
+			files []string
+			verb  string
+		}{{changedFiles, "modified"}, {deletedFiles, "deleted"}} {
+			for _, f := range entry.files {
+				if nodeRootCriticalFile(f) {
+					workDir := filepath.Join(repoDir, filepath.FromSlash(check.WorkingDir))
+					return ResolvedCheck{Command: expandFullSuiteCommand(workDir, check.Command), WorkingDir: check.WorkingDir, FullSuite: true, FullSuiteReason: "critical file " + entry.verb + ": " + f}
+				}
+			}
+		}
 	}
 
 	workDir := repoDir
@@ -147,6 +185,11 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 				}
 			}
 		}
+		if effectiveStack == config.StackNode && isJSRelatedCommand(check.Command) {
+			if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
+				return resolved
+			}
+		}
 		if len(scopedFiles) == 0 && len(scopedDeleted) == 0 {
 			if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
 				return resolved
@@ -166,7 +209,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 	matched := filterByExtensions(scopedFiles, check.Extensions)
 	matchedDeleted := filterByExtensions(scopedDeleted, check.Extensions)
 
-	if fullSuite, reason := CheckCriticalTrigger(effectiveStack, scopedFiles); fullSuite {
+	if fullSuite, reason := checkCriticalTrigger(effectiveStack, scopedFiles, check.WorkingDir == ""); fullSuite {
 		cmd := expandFullSuiteCommand(workDir, check.Command)
 		return ResolvedCheck{
 			Command:         cmd,
@@ -176,7 +219,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			MatchedFiles:    matched,
 		}
 	}
-	if fullSuite, reason := CheckCriticalTrigger(effectiveStack, scopedDeleted); fullSuite {
+	if fullSuite, reason := checkCriticalTrigger(effectiveStack, scopedDeleted, check.WorkingDir == ""); fullSuite {
 		cmd := expandFullSuiteCommand(workDir, check.Command)
 		return ResolvedCheck{
 			Command:         cmd,

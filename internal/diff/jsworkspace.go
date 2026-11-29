@@ -20,10 +20,10 @@ type jsWorkspace struct {
 	byDir  map[string]*jsPackage
 }
 
-func loadJSWorkspace(root string) *jsWorkspace {
+func buildJSWorkspace(root string, dirs []string) *jsWorkspace {
 	w := &jsWorkspace{byName: map[string]*jsPackage{}, byDir: map[string]*jsPackage{}}
 	deps := map[string][]string{}
-	for _, dir := range config.DiscoverJSWorkspaceDirs(root) {
+	for _, dir := range dirs {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(dir), "package.json"))
 		if err != nil {
 			continue
@@ -38,7 +38,7 @@ func loadJSWorkspace(root string) *jsWorkspace {
 			Peer         map[string]json.RawMessage `json:"peerDependencies"`
 			Optional     map[string]json.RawMessage `json:"optionalDependencies"`
 		}
-		if json.Unmarshal(data, &m) != nil || m.Name == "" || w.byName[m.Name] != nil {
+		if json.Unmarshal(data, &m) != nil || (m.Name != "" && w.byName[m.Name] != nil) {
 			continue
 		}
 		p := &jsPackage{Name: m.Name, Dir: normalizeRepoRel(dir)}
@@ -85,26 +85,37 @@ func loadJSWorkspace(root string) *jsWorkspace {
 		}
 		for _, group := range []map[string]json.RawMessage{m.Dependencies, m.Dev, m.Peer, m.Optional} {
 			for name := range group {
-				deps[p.Name] = append(deps[p.Name], name)
+				deps[p.Dir] = append(deps[p.Dir], name)
 			}
 		}
-		w.byName[p.Name] = p
+		if p.Name != "" {
+			w.byName[p.Name] = p
+		}
 		w.byDir[p.Dir] = p
 	}
-	if len(w.byName) < 2 {
+	if len(w.byDir) == 0 {
 		return nil
 	}
-	for name, names := range deps {
+	for dir, names := range deps {
+		p := w.byDir[dir]
 		seen := map[string]bool{}
 		for _, dep := range names {
-			if dep != name && w.byName[dep] != nil && !seen[dep] {
-				w.byName[name].Deps = append(w.byName[name].Deps, dep)
+			if dep != p.Name && w.byName[dep] != nil && !seen[dep] {
+				p.Deps = append(p.Deps, dep)
 				seen[dep] = true
 			}
 		}
-		sort.Strings(w.byName[name].Deps)
+		sort.Strings(p.Deps)
 	}
 	return w
+}
+
+// Unnamed packages still need an identity for ownership and dependency traversal.
+func (p *jsPackage) key() string {
+	if p.Name == "" {
+		return "\x00" + p.Dir
+	}
+	return p.Name
 }
 
 func (w *jsWorkspace) packageOf(file string) *jsPackage {
@@ -128,7 +139,7 @@ func (w *jsWorkspace) transitiveDependents(names []string) map[string]bool {
 		return seen
 	}
 	for _, name := range names {
-		if w.byName[name] != nil && !seen[name] {
+		if !seen[name] {
 			seen[name] = true
 			queue = append(queue, name)
 		}
@@ -136,7 +147,8 @@ func (w *jsWorkspace) transitiveDependents(names []string) map[string]bool {
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		for n, p := range w.byName {
+		for _, p := range w.byDir {
+			n := p.key()
 			for _, d := range p.Deps {
 				if d == cur && !seen[n] {
 					seen[n] = true
@@ -172,7 +184,7 @@ func isJSTestCheck(check config.CheckConfig) bool {
 }
 
 func jsCheckTargets(repoRoot, workDir string, ws *jsWorkspace, check config.CheckConfig, changedRepoRel, deletedRepoRel, matched []string) []string {
-	if strings.Contains(check.Command, "vitest related") || strings.Contains(check.Command, "--findRelatedTests") {
+	if isJSRelatedCommand(check.Command) {
 		return matched
 	}
 	if ws != nil {
@@ -180,6 +192,10 @@ func jsCheckTargets(repoRoot, workDir string, ws *jsWorkspace, check config.Chec
 		return filterByExtensions(ExpandJSReverseImportersWS(repoRoot, check.WorkingDir, ws, seeds), check.Extensions)
 	}
 	return filterByExtensions(ExpandJSReverseImporters(workDir, matched), check.Extensions)
+}
+
+func isJSRelatedCommand(command string) bool {
+	return strings.Contains(command, "vitest related") || strings.Contains(command, "--findRelatedTests")
 }
 
 func resolvedJSTargets(check config.CheckConfig, targets []string) ResolvedCheck {
@@ -204,13 +220,13 @@ func resolveJSWorkspaceDependency(repoRoot, workDir string, ws *jsWorkspace, che
 	for _, files := range [][]string{changed, deleted} {
 		for _, file := range files {
 			if pkg := ws.packageOf(file); pkg != nil && pkg != owner {
-				changedNames[pkg.Name] = true
+				changedNames[pkg.key()] = true
 			}
 		}
 	}
 	var dependencies []string
 	for name := range changedNames {
-		if ws.transitiveDependents([]string{name})[owner.Name] {
+		if ws.transitiveDependents([]string{name})[owner.key()] {
 			dependencies = append(dependencies, name)
 		}
 	}
@@ -219,12 +235,18 @@ func resolveJSWorkspaceDependency(repoRoot, workDir string, ws *jsWorkspace, che
 	}
 	sort.Strings(dependencies)
 	res := ResolvedCheck{WorkingDir: check.WorkingDir}
+	reason := "workspace dependency changed: " + dependencies[0]
+	if isJSRelatedCommand(check.Command) {
+		res.FullSuite = true
+		res.FullSuiteReason = reason + " (related-tests command)"
+		res.Command = expandFullSuiteCommand(workDir, check.Command)
+		return res, true
+	}
 	if check.Kind == config.KindLint {
 		res.Skip = true
 		res.SkipReason = "only workspace dependencies changed"
 		return res, true
 	}
-	reason := "workspace dependency changed: " + dependencies[0]
 	if check.Kind != config.KindTypecheck && check.Kind != config.KindBuild &&
 		check.Scope != config.ScopeProject && check.Scope != config.ScopeChangedPackages && isJSTestCheck(check) {
 		allChanged := append(append([]string(nil), changed...), deleted...)

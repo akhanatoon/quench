@@ -252,8 +252,10 @@ One history entry records the narrow run and its audit summary. MCP
 ### Node workspaces
 
 Node checks discover packages from root `package.json` workspaces (array or
-`packages` object) and `pnpm-workspace.yaml`. Patterns support literal directories,
-`dir/*`, `dir/**`, and `!` exclusions. Only directories with `package.json` are
+`packages` object) and `pnpm-workspace.yaml`. Patterns support path segment globs
+(`*`, `?`, and character classes), `**` for any number of segments, one
+non-nested brace expansion such as `{apps,packages}`, and `!` exclusions.
+Only directories with `package.json` are
 workspace packages; recursive discovery skips dot directories and `node_modules`.
 
 Checks accept optional `kind: test | lint | typecheck | build`. Detected checks set
@@ -263,6 +265,10 @@ followed to depth five, with child compiler options overriding inherited values.
 
 A workspace dependency change reaches its transitive dependents. Test checks with
 `changed_files` or `mapped_tests` scope target bare-package importers and their
-local reverse importers; no importers falls back to a full suite. Build, typecheck,
-and project/package scope checks run fully; dependency-only lint checks skip.
-Root package manifests, lockfiles, and `pnpm-workspace.yaml` force full runs.
+local reverse importers; no importers falls back to a full suite. For dependency-only
+changes, an explicit `kind: lint` skips even with project/package scope. This can
+miss lint failures from type-aware rules or import resolution affected by a
+dependency. To run such a check on dependency changes, use `kind: typecheck`, or
+leave `kind` empty and set `scope: project`. Build, typecheck, and other
+project/package scope checks run fully. Root package manifests, lockfiles,
+`pnpm-workspace.yaml`, and root Node tool configuration force full runs.
