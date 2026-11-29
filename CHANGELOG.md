@@ -5,6 +5,18 @@ All notable changes to `quench` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-11-29
+
+Hardening release: an independent audit (Gemini Neon) plus follow-up reviews (Codex Terra, Sonnet) found scope-narrowing paths that could skip a check that should have run. Each was reproduced with a test and fixed; the resolver now over-selects in these cases.
+
+### Fixed
+- **Python**: A convention match no longer suppresses the conservative fallback for dynamically loaded modules; string references (`importlib.import_module`, slash paths, `python -m`) are followed from all files and through importers; packaging entry points count as dynamic loading; `test/` directories and changed `__init__.py` fall back to the full directory; an empty fallback never becomes a skip.
+- **Environmental classification**: Missing npm scripts, npm missing-module lines and missing repo-relative scripts (`./scripts/check.sh`) are real failures, no longer hidden as `[ENV]`.
+- **Node workspaces**: Related-tests commands (`vitest related`, `--findRelatedTests`) run the full suite when a workspace dependency or shared external file changed; dependency narrowing keeps only affected test files and runs full when it reaches test setup/config files or no tests; tsconfig `paths` aliases into other packages link importers; the root `package.json` takes part in the dependency graph; external imports propagate transitively and unresolved shared assets run full for packages that import outside their directory.
+- **Lint on dependency changes** now runs (full) instead of skipping, so type-aware rules see the change. Set `skip_on_dependency_change: true` on a check to keep the old behavior.
+- **Rust workspaces**: The root package owns only `src/`, `tests/`, `benches/`, `examples/`, `build.rs`, `Cargo.toml` and `README*`; files outside every member (and docs referenced by `include_str!`/`include_bytes!`) run the full suite; `clippy.toml`, `rustfmt.toml` and `deny.toml` are critical; `**` member globs expand; `[patch.*]` entries (including renamed `package =` deps) and dotted or quoted `[workspace.dependencies]` keys create edges.
+- **Go**: Changed cgo/assembly/`.syso`/Fortran/SWIG sources run the full suite; local `replace X => ./dir` directives (including Windows-style paths) map modules so importers are selected.
+
 ## [0.6.1] - 2026-11-29
 
 ### Fixed
