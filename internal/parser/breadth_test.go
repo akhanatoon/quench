@@ -3,6 +3,7 @@ package parser
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -278,5 +279,29 @@ func TestParseOnlyScansReportsForJUnitKind(t *testing.T) {
 	}
 	if got, _ := Parse("junit-xml", "pytest -q", dir, "something failed"); len(got) != 1 || got[0].Symbol != "" {
 		t.Errorf("explicit junit-xml with a non-junit command must not scan, got %+v", got)
+	}
+}
+
+func TestParseFixturesLineEndingIndependent(t *testing.T) {
+	cases := []struct{ parser, fixture string }{
+		{"biome", "biome/lint.json"}, {"biome", "biome/lint.txt"}, {"biome", "biome/pass.txt"},
+		{"bun-test", "bun-test/fail.txt"}, {"bun-test", "bun-test/pass.txt"},
+		{"junit-xml", "junit-xml/pass.xml"}, {"junit-xml", "junit-xml/suites.xml"}, {"junit-xml", "junit-xml/surefire.xml"},
+		{"nextest", "nextest/fail.txt"}, {"nextest", "nextest/pass.txt"},
+		{"node-test", "node-test/fail.tap"}, {"node-test", "node-test/pass.tap"},
+		{"oxlint", "oxlint/lint.json"}, {"oxlint", "oxlint/lint.txt"}, {"oxlint", "oxlint/pass.txt"},
+		{"pyright", "pyright/out.json"}, {"pyright", "pyright/out.txt"}, {"pyright", "pyright/pass.txt"},
+	}
+	for _, c := range cases {
+		t.Run(c.fixture, func(t *testing.T) {
+			lf := strings.ReplaceAll(strings.ReplaceAll(fixture(t, c.fixture), "\r\n", "\n"), "\r", "\n")
+			crlf := strings.ReplaceAll(lf, "\n", "\r\n")
+			dir := t.TempDir()
+			gotLF, nLF := Parse(c.parser, "", dir, lf)
+			gotCRLF, nCRLF := Parse(c.parser, "", dir, crlf)
+			if nLF != nCRLF || !reflect.DeepEqual(gotLF, gotCRLF) {
+				t.Errorf("LF/CRLF mismatch:\n LF   %+v (%d)\n CRLF %+v (%d)", gotLF, nLF, gotCRLF, nCRLF)
+			}
+		})
 	}
 }
