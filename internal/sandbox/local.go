@@ -67,6 +67,7 @@ func (l *LocalSandbox) ExecWithEnv(ctx context.Context, workingDir string, _ str
 		}
 		cmd.Env = merged
 	}
+	killProcessTree(cmd)
 	cmd.WaitDelay = 2 * time.Second
 
 	var stdout, stderr, combined bytes.Buffer

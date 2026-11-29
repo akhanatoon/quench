@@ -299,3 +299,101 @@ func TestDockerWarmSandboxPython(t *testing.T) {
 		t.Fatalf("expected absent state after Reset(true), got %+v", stAfter)
 	}
 }
+
+// Cancelling one Exec must kill only that run's in-container process, not its
+// neighbours in the shared warm container.
+func TestDockerExecCancelKillsOnlyThatRun(t *testing.T) {
+	requireLiveDocker(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	dir := t.TempDir()
+	syncDeps := false
+	cfg := &config.Config{
+		Version: 1,
+		Mode:    config.ModeDocker,
+		Stack:   config.StackGeneric,
+		Sandbox: config.SandboxConfig{Image: "alpine:3.20", IdleTimeout: "10m", Network: "none", SyncDeps: &syncDeps},
+	}
+	sb := sandbox.NewDocker(dir, cfg)
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanCancel()
+		_ = sb.Reset(cleanCtx, true)
+	})
+	if err := sb.EnsureWarm(ctx); err != nil {
+		t.Fatalf("EnsureWarm: %v", err)
+	}
+
+	count := func(pattern string) string {
+		res, err := sb.Exec(ctx, "", `for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline 2>/dev/null; echo; done | grep -c '`+pattern+`'`, 20*time.Second)
+		if err != nil {
+			t.Fatalf("count exec: %v", err)
+		}
+		return strings.TrimSpace(res.Stdout)
+	}
+
+	keepCtx, keepCancel := context.WithCancel(ctx)
+	defer keepCancel()
+	go func() { _, _ = sb.Exec(keepCtx, "", "sleep 311", 2*time.Minute) }()
+	victimCtx, victimCancel := context.WithCancel(ctx)
+	victimDone := make(chan struct{})
+	go func() {
+		defer close(victimDone)
+		_, _ = sb.Exec(victimCtx, "", "sleep 307; echo unreachable", 2*time.Minute)
+	}()
+	time.Sleep(3 * time.Second)
+	victimCancel()
+	select {
+	case <-victimDone:
+	case <-time.After(20 * time.Second):
+		t.Fatal("cancelled Exec did not return")
+	}
+	time.Sleep(3 * time.Second) // kill script: TERM, 1s, KILL
+	if got := count("sleep 30[7]"); got != "0" {
+		t.Fatalf("victim process still running in container (count=%s)", got)
+	}
+	if got := count("sleep 31[1]"); got == "0" {
+		t.Fatal("cancel killed an unrelated run in the shared container")
+	}
+}
+
+// A failing command must surface its exit code and output through the
+// tracking wrapper on both busybox (alpine) and debian-slim images.
+func TestDockerExecPropagatesExitCodeAndOutput(t *testing.T) {
+	requireLiveDocker(t)
+
+	for _, image := range []string{"alpine:3.20", "debian:12-slim"} {
+		t.Run(image, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			syncDeps := false
+			cfg := &config.Config{
+				Version: 1,
+				Mode:    config.ModeDocker,
+				Stack:   config.StackGeneric,
+				Sandbox: config.SandboxConfig{Image: image, IdleTimeout: "10m", Network: "none", SyncDeps: &syncDeps},
+			}
+			sb := sandbox.NewDocker(t.TempDir(), cfg)
+			t.Cleanup(func() {
+				cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cleanCancel()
+				_ = sb.Reset(cleanCtx, true)
+			})
+			if err := sb.EnsureWarm(ctx); err != nil {
+				t.Fatalf("EnsureWarm: %v", err)
+			}
+			res, err := sb.Exec(ctx, "", "echo out-text; echo err-text >&2; exit 3", 30*time.Second)
+			if err != nil {
+				t.Fatalf("Exec: %v", err)
+			}
+			if res.ExitCode != 3 {
+				t.Fatalf("ExitCode = %d, want 3 (combined=%q)", res.ExitCode, res.Combined)
+			}
+			if !strings.Contains(res.Stdout, "out-text") || !strings.Contains(res.Stderr, "err-text") {
+				t.Fatalf("output lost: stdout=%q stderr=%q", res.Stdout, res.Stderr)
+			}
+		})
+	}
+}

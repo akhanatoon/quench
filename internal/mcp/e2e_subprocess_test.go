@@ -179,13 +179,15 @@ func TestMCPRealSubprocessStdio(t *testing.T) {
 		t.Fatalf("tools/list: expected result object, got %+v", listResp)
 	}
 	rawTools, ok := listResult["tools"].([]any)
-	if !ok || len(rawTools) != 3 {
-		t.Fatalf("tools/list: expected 3 tools, got %+v", listResult["tools"])
+	if !ok || len(rawTools) != 5 {
+		t.Fatalf("tools/list: expected 5 tools, got %+v", listResult["tools"])
 	}
 	expectedTools := map[string]bool{
-		"verify_changes": false,
-		"sandbox_status": false,
-		"sandbox_reset":  false,
+		"verify_changes":  false,
+		"sandbox_status":  false,
+		"sandbox_reset":   false,
+		"explain_scope":   false,
+		"get_last_report": false,
 	}
 	for _, item := range rawTools {
 		toolMap, _ := item.(map[string]any)
