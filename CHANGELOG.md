@@ -5,6 +5,11 @@ All notable changes to `quench` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Full-scope Go runs in `go.work` repos without a root `go.mod`** (critical manifest change, `quench run --audit` forced full pass and baseline): `{{packages}}` expanded to `./...`, which fails with `directory prefix . does not contain modules listed in go.work`. It now lists each existing `use` module (`./api/... ./kyaml/...`). Single-module repos and go.work roots with a `go.mod` are unchanged.
+
 ## [0.6.3] - 2026-11-29
 
 Driven by a field audit on real repositories (cobra, click, changesets; 36 mutation cases plus 226 extra mutants, no real false negatives found).
