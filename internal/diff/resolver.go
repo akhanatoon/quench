@@ -37,8 +37,12 @@ var stackCriticalFiles = map[config.StackType]map[string]bool{
 		".golangci.yaml": true,
 	},
 	config.StackRust: {
-		"Cargo.toml": true,
-		"Cargo.lock": true,
+		"Cargo.toml":          true,
+		"Cargo.lock":          true,
+		"rust-toolchain":      true,
+		"rust-toolchain.toml": true,
+		".cargo/config":       true,
+		".cargo/config.toml":  true,
 	},
 	config.StackNode: {
 		"package.json":       true,
@@ -145,6 +149,10 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 				SkipReason: "no changed files under " + check.WorkingDir,
 			}
 		}
+	}
+
+	if effectiveStack == config.StackRust && check.Scope == config.ScopeChangedCrates {
+		return resolveChangedCrates(workDir, check, scopedFiles, scopedDeleted)
 	}
 
 	matched := filterByExtensions(scopedFiles, check.Extensions)
@@ -297,6 +305,83 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			MatchedFiles: targets,
 		}
 	}
+}
+
+// resolveChangedCrates maps both existing and deleted paths using workspace membership,
+// then includes every crate that transitively depends on a changed crate.
+func resolveChangedCrates(workDir string, check config.CheckConfig, changed, deleted []string) ResolvedCheck {
+	// Any file under a workspace member maps to that crate (data files used via
+	// include_str!, test fixtures, .proto/.sql, doc-test .md). Files outside every
+	// member only matter when Rust-related (.rs, Cargo.toml); other root-level files
+	// (README.md, .github/**, docs/**) are irrelevant. Critical files still force a full run.
+	// This runs before the generic extension filter, so detectRust's Extensions never drop them.
+	workspace := loadCargoWorkspace(workDir)
+	relevant := func(files []string) []string {
+		var out []string
+		for _, f := range files {
+			if strings.HasSuffix(strings.ToLower(f), ".rs") || path.Base(f) == "Cargo.toml" ||
+				(workspace != nil && workspace.crateOf(f) != nil) {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+	matched := relevant(changed)
+	full := func(reason string) ResolvedCheck {
+		return ResolvedCheck{Command: expandFullSuiteCommand(workDir, check.Command), WorkingDir: check.WorkingDir, FullSuite: true, FullSuiteReason: reason, MatchedFiles: matched}
+	}
+	critical := func(f string) bool {
+		return globalCriticalFiles[f] || globalCriticalFiles[path.Base(f)] ||
+			f == "Cargo.toml" || f == "Cargo.lock" || f == "rust-toolchain" ||
+			f == "rust-toolchain.toml" || f == ".cargo/config" || f == ".cargo/config.toml"
+	}
+	for _, f := range changed {
+		if critical(f) {
+			return full("critical file modified: " + f)
+		}
+	}
+	for _, f := range deleted {
+		if critical(f) {
+			return full("critical file deleted: " + f)
+		}
+	}
+	all := append(append([]string{}, matched...), relevant(deleted)...)
+	if len(all) == 0 {
+		return ResolvedCheck{WorkingDir: check.WorkingDir, Skip: true, SkipReason: "no matching changed files for check extensions"}
+	}
+	if workspace == nil {
+		return full("single crate (no cargo workspace)")
+	}
+	var names []string
+	for _, f := range all {
+		crate := workspace.crateOf(f)
+		if crate == nil {
+			return full("file outside workspace members: " + f)
+		}
+		names = append(names, crate.Name)
+	}
+	names = append(names, workspace.transitiveDependents(names)...)
+	seen := make(map[string]bool, len(names))
+	unique := names[:0]
+	for _, name := range names {
+		if !seen[name] {
+			seen[name] = true
+			unique = append(unique, name)
+		}
+	}
+	names = unique
+	sort.Strings(names)
+	args := make([]string, len(names))
+	for i, name := range names {
+		quoted := shellQuote(name)
+		if !strings.HasPrefix(quoted, "'") {
+			quoted = "'" + quoted + "'"
+		}
+		args[i] = "-p " + quoted
+	}
+	cmd := strings.ReplaceAll(check.Command, "{{crates}}", strings.Join(args, " "))
+	cmd = replacePlaceholders(cmd, quoteArgs(matched), "./...", ".")
+	return ResolvedCheck{Command: cmd, WorkingDir: check.WorkingDir, MatchedFiles: matched, TargetPackages: names}
 }
 
 func filterToWorkingDir(files []string, workingDir string) []string {
@@ -635,6 +720,7 @@ func cleanSlash(p string) string {
 }
 
 func expandFullSuiteCommand(repoDir string, cmd string) string {
+	cmd = strings.ReplaceAll(cmd, "{{crates}}", "")
 	if strings.Contains(cmd, "vitest related") {
 		cmd = strings.Replace(cmd, "vitest related", "vitest", 1)
 		cmd = strings.ReplaceAll(cmd, "{{files}}", "")
