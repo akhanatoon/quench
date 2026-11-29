@@ -5,6 +5,20 @@ All notable changes to `quench` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-11-29
+
+This is the first architecture-level release after the 0.1.x series. Versions `v0.2.0`–`v0.5.3` were early tags that remain retracted and are recorded in the Go checksum database, so they cannot be reused; the series continues at `v0.6.0`.
+
+### Added
+- **Concurrent MCP server**: Requests are handled concurrently (up to 4 tool calls at once), so `ping` and other calls answer while a long `verify_changes` runs.
+- **MCP cancellation**: `notifications/cancelled` stops the request and kills its process tree — locally via process groups (Unix) or `taskkill /T` (Windows), and inside the shared warm Docker container via a tracked pid and `/proc` descendant walk, without touching other runs. Dead clients and stdin EOF (after a 30 s drain) cancel in-flight work; duplicate in-flight request ids are rejected.
+- **MCP progress**: Requests with a `progressToken` receive per-check `notifications/progress` (`test: passed (1.2s)`), never after the final response.
+- **New MCP tools**: `explain_scope` (resolver dry run: per-check scope, reason, command, target tests — nothing executes) and `get_last_report`.
+- **Check retries & flaky detection**: `retries` / `default_retries` (0–3) and `quench run --retries N` re-run failing test-kind checks only (never lint/typecheck/build, timeouts, or cancellations). A fail-then-pass is reported as a flaky pass (`[PASS~]`, GitHub `::warning`) with the first attempt's failures kept; flaky runs are never memoized; `quench stats` lists the most flaky checks.
+
+### Changed
+- **Partial runs are not cached**: Cancelled runs skip the memo cache and history.
+
 ## [0.1.7] - 2026-11-29
 
 ### Added
@@ -103,6 +117,7 @@ Initial public alpha release of `quench` — a single-binary Go CLI and native `
   - Commands: `init`, `run`, `watch`, `warm`, `hook`, `bench`, `doctor`, and `mcp` (`install --client claude|codex|cursor|opencode`).
   - MCP tools (`verify_changes`, `sandbox_status`, `sandbox_reset`) confined to the startup workspace root by default (additional roots require explicit `--allow-dir` or `QUENCH_MCP_ALLOW_DIRS`).
 
+[0.6.0]: https://github.com/akhanatoon/quench/releases/tag/v0.6.0
 [0.1.7]: https://github.com/akhanatoon/quench/releases/tag/v0.1.7
 [0.1.6]: https://github.com/akhanatoon/quench/releases/tag/v0.1.6
 [0.1.5]: https://github.com/akhanatoon/quench/releases/tag/v0.1.5

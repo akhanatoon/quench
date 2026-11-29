@@ -127,10 +127,14 @@ quench warm gc
 
 ## MCP Setup for Coding Agents
 
-`quench mcp` exposes three tools over `stdio` JSON-RPC 2.0 (all supporting optional `project_dir`, confined to the startup workspace root unless `--allow-dir` / `QUENCH_MCP_ALLOW_DIRS` is set):
+`quench mcp` exposes five tools over `stdio` JSON-RPC 2.0 (all supporting optional `project_dir`, confined to the startup workspace root unless `--allow-dir` / `QUENCH_MCP_ALLOW_DIRS` is set):
 - `verify_changes` (`project_dir`, `base_ref`, `checks`, `mode`, `fail_fast`, `fix`, `compact`, `config`, `timeout`, `audit`)
 - `sandbox_status` (`project_dir`)
 - `sandbox_reset` (`project_dir`, `purge_cache`)
+- `explain_scope` (`project_dir`, `base_ref`, `checks`, `config`) — resolver dry run: which checks would run and why
+- `get_last_report` (`project_dir`)
+
+Requests run concurrently; `notifications/cancelled` stops a run and kills its process tree, and a `progressToken` yields per-check `notifications/progress`.
 
 ### One-Command Registration
 
@@ -208,7 +212,7 @@ Run diff-aware verification directly in pull requests with inline annotations:
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0
-- uses: akhanatoon/quench@v0.1.7
+- uses: akhanatoon/quench@v0.6.0
   with:
     base: ${{ github.event.pull_request.base.sha }}
     format: github
