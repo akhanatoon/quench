@@ -32,9 +32,13 @@ Coding agents waste **minutes** and **thousands of context tokens** running full
 | :--- | :--- | :--- | :--- | :--- |
 | **Classic CI Push Loop** | Full image + dep install | Entire repository | `2m – 8m` | Manual log scraping |
 | **Raw `go test -v ./...`** *(4-service monorepo)* | Host state drift | All 4 Go services | `41.4s` | `43.5 KB` (~10.9k tokens) |
-| **`quench` (Diff-Aware + Compact JSON)** | **0ms** (warm / local) | **Changed pkg + reverse importers** | **`4.13s`** *(uncached)* / **`2.18s`** *(cached)* | **`702 B`** (`98.4%` smaller, 9 checks skipped) |
+| **`quench` (Diff-Aware + Compact JSON)** | **none** (`--local`) / **~1.7s** warm Docker | **Changed pkg + reverse importers** | **`4.13s`** *(uncached)* / **`2.18s`** *(cached)* | **`702 B`** (`98.4%` smaller, 9 checks skipped) |
 
 > Measured on a real polyglot monorepo (4 Go services + Next.js) after a single-file edit: `quench run --local --compact --no-cache --json` ran in `4.13s` (`~10x` faster than full `go test -v ./...` at `41.4s`) and compressed `16.6 KB` of scoped raw stdout (`43.5 KB` full suite) down to `702 B` of indented JSON (`95.8%–98.4%` reduction).
+>
+> **Warm Docker latency.** The `4.13s` figure is `--local`, which has no container overhead. In warm Docker mode the first run creates the per-repo container and installs dependencies (measured `15s` for a Go repo and `70s` for a pnpm monorepo with the image already pulled; pulling the image adds about `35s`). After that, a one-line edit verifies in about `1.7–1.9s` end to end, `0.4–0.9s` more than `--local` on the same edit; a `go.mod` change re-runs the dependency sync (`~4s`). Measured on spf13/cobra and changesets with Docker 29.10 in WSL2.
+>
+> **False-negative field check.** Diff scoping is only useful if it does not skip a test that would fail. We inserted a failing statement into real functions of open-source repos and compared the scoped run against the full suite: spf13/cobra, pallets/click and changesets (36 cases + 226 extra mutants), then kubernetes-sigs/kustomize (`go.work`, 66 cases + 27 re-checks with the default per-module config, 26 of them functions covered only by other modules' tests) and TanStack/query (35 cases). No scoped run missed a failing package. Two go.work bugs found this way (one a real false negative with per-module checks) are fixed in v0.6.4. Mutations were crude (`panic`/`throw` at function entry), so this bounds scoping bugs, not test quality.
 
 ### Key Capabilities
 
