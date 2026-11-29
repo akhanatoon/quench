@@ -57,7 +57,7 @@ func parseJUnit(output, projectDir string) []Failure {
 	var failures []Failure
 	for _, p := range findJUnitReports(projectDir) {
 		if b, ok := readCapped(p); ok {
-			failures = append(failures, junitFailures(string(b))...)
+			failures = append(failures, junitFailures(normalizeNewlines(string(b)))...)
 		}
 	}
 	return failures

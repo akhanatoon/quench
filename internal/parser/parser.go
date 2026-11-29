@@ -23,7 +23,7 @@ var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
 // Parse dispatches raw command output to the right stack/tool parser and normalizes + caps failures.
 func Parse(parserName string, command string, projectDir string, output string) ([]Failure, int) {
-	cleanOut := StripANSI(output)
+	cleanOut := normalizeNewlines(StripANSI(output))
 	kind := resolveParserKind(parserName, command)
 
 	var raw []Failure
@@ -83,6 +83,15 @@ func resolveParserKind(explicit string, command string) string {
 		return explicit
 	}
 	return kindFromCommand(command)
+}
+
+// normalizeNewlines converts CRLF and lone CR to LF so every parser sees one line-ending style.
+func normalizeNewlines(s string) string {
+	if !strings.Contains(s, "\r") {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
 }
 
 func StripANSI(s string) string {
