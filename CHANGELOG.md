@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+- README: replaced the unmeasured `0ms` cold-setup claim with measured warm Docker latency (first run, warm run, lockfile change) and added the false-negative field check results.
+- CHANGELOG 0.6.2: the "independent audit" was a model-based code review; wording corrected.
+
 ### Fixed
 - **Docker mode panicked on every run** (v0.6.3 regression): the docker exec path built `multiWriter` without the mutex added for the local data-race fix (nil pointer in `sync.Mutex.Lock`). Both paths now use one `newTeeWriters` constructor, so a writer without its mutex cannot be built; covered by a fake-docker exec test and a concurrent writer test (run under `-race`).
 - **Warm container name conflict** (`Conflict. The container name "/quench-warm-..." is already in use`): when the container existed but inspect missed it (concurrent runs, transient inspect failure) quench tried `docker run` again. It now re-inspects and reuses a running container, `docker start`s a stopped one, recreates it only when image or workspace mode changed, and falls back to create if the container vanishes between inspect and start.
@@ -30,7 +34,7 @@ Driven by a field audit on real repositories (cobra, click, changesets; 36 mutat
 
 ## [0.6.2] - 2026-11-29
 
-Hardening release: an independent audit (Gemini Neon) plus follow-up reviews (Codex Terra, Sonnet) found scope-narrowing paths that could skip a check that should have run. Each was reproduced with a test and fixed; the resolver now over-selects in these cases.
+Hardening release: model-based code reviews (Gemini Neon, then Codex Terra and Sonnet cross-reviews) found scope-narrowing paths that could skip a check that should have run. Each was reproduced with a test and fixed; the resolver now over-selects in these cases.
 
 ### Fixed
 - **Python**: A convention match no longer suppresses the conservative fallback for dynamically loaded modules; string references (`importlib.import_module`, slash paths, `python -m`) are followed from all files and through importers; packaging entry points count as dynamic loading; `test/` directories and changed `__init__.py` fall back to the full directory; an empty fallback never becomes a skip.
