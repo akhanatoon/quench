@@ -5,6 +5,20 @@ All notable changes to `quench` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.3] - 2026-11-29
+
+Driven by a field audit on real repositories (cobra, click, changesets; 36 mutation cases plus 226 extra mutants, no real false negatives found).
+
+### Added
+- **Audit baseline**: `--audit` re-runs false-negative candidates in a temporary `git worktree` of the base ref (or `HEAD`). Failures already present at the base move to `preexisting_failures` instead of being reported as false negatives; unparsed failures stay false negatives marked `baseline_unverified`. Local runs only (Docker runs report `baseline: skipped`). Opt out with `--no-audit-baseline` or MCP `audit_baseline: false`. `quench stats` counts pre-existing failures separately.
+- **`quench version`** subcommand.
+
+### Fixed
+- **`quench init` in JS monorepos** with a root Vitest/Jest runner generates one root related-tests check instead of a test check per package; per-package typecheck/lint checks are kept, and packages with their own runner or config keep their tests.
+- **Untracked `quench.yaml`** right after `quench init` no longer forces the full suite on every run (only when no quench config is tracked yet).
+- **`quench init` warns** about checks whose program is not on `PATH`.
+- **Data race** on the combined output buffer of local runs (stdout and stderr writers).
+
 ## [0.6.2] - 2026-11-29
 
 Hardening release: an independent audit (Gemini Neon) plus follow-up reviews (Codex Terra, Sonnet) found scope-narrowing paths that could skip a check that should have run. Each was reproduced with a test and fixed; the resolver now over-selects in these cases.
