@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -86,8 +87,9 @@ func (l *LocalSandbox) ExecWithEnv(ctx context.Context, workingDir string, _ str
 	cmd.WaitDelay = 2 * time.Second
 
 	var stdout, stderr, combined bytes.Buffer
-	cmd.Stdout = &multiWriter{a: &stdout, b: &combined}
-	cmd.Stderr = &multiWriter{a: &stderr, b: &combined}
+	var outMu sync.Mutex
+	cmd.Stdout = &multiWriter{mu: &outMu, a: &stdout, b: &combined}
+	cmd.Stderr = &multiWriter{mu: &outMu, a: &stderr, b: &combined}
 
 	err := cmd.Run()
 	if errors.Is(tctx.Err(), context.DeadlineExceeded) {
@@ -136,12 +138,17 @@ func (l *LocalSandbox) Teardown(ctx context.Context) error {
 	return nil
 }
 
+// multiWriter tees into a per-stream buffer and the shared combined buffer.
+// stdout and stderr are copied by separate goroutines, so writes share a mutex.
 type multiWriter struct {
-	a *bytes.Buffer
-	b *bytes.Buffer
+	mu *sync.Mutex
+	a  *bytes.Buffer
+	b  *bytes.Buffer
 }
 
 func (m *multiWriter) Write(p []byte) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	_, _ = m.a.Write(p)
 	return m.b.Write(p)
 }
