@@ -236,3 +236,25 @@ func TestRetryFlakyThenCleanRunWritesMemo(t *testing.T) {
 		t.Fatal("clean run after flaky must write memo")
 	}
 }
+
+func TestRetryOnCheckDoneFiresOnceWithFinalFlakyStatus(t *testing.T) {
+	old := memoDir
+	memoDir = t.TempDir()
+	t.Cleanup(func() { memoDir = old })
+	ch := config.CheckConfig{Name: "t", Command: "run-tests", Kind: config.KindTest, Parser: "go-test", Retries: 1, Scope: config.ScopeProject, Timeout: "10s"}
+	cfg := &config.Config{Version: 1, Mode: config.ModeLocal, Checks: []config.CheckConfig{ch}}
+	sb := &scriptSandbox{results: []sandbox.ExecResult{failRes, passRes}}
+	var got []CheckResult
+	_, err := Run(context.Background(), cfg, sb, Options{ProjectDir: retryRepo(t), OnCheckDone: func(r CheckResult, done, total int) {
+		got = append(got, r)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Status != StatusPassed || !got[0].Flaky || got[0].Attempts != 2 {
+		t.Fatalf("expected one final flaky callback, got %+v", got)
+	}
+	if n := memoFiles(t); n != 0 {
+		t.Fatalf("flaky pass must not be memoized, found %d", n)
+	}
+}

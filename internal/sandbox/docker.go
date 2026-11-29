@@ -380,21 +380,24 @@ func shSingleQuote(s string) string {
 }
 
 // trackedCommand wraps an in-container command so its pid is recorded in a
-// per-run pid file. When setsid exists the command runs in its own session so
-// the whole process group can be killed; otherwise only the pid is tracked.
+// per-run pid file. The wrapper shell waits for the command, so the exit code
+// and output propagate unchanged through `docker exec`.
 func trackedCommand(command, token string) string {
 	f := runPidFile(token)
-	inner := shSingleQuote("echo $$ > " + f + "; " + command + "; rc=$?; rm -f " + f + "; exit $rc")
-	return "if command -v setsid >/dev/null 2>&1; then exec setsid sh -c " + inner + "; else exec sh -c " + inner + "; fi"
+	return "sh -c " + shSingleQuote("echo $$ > "+f+"; "+command+"; rc=$?; rm -f "+f+"; exit $rc")
 }
 
 // killCommand is the in-container script that terminates the run recorded in
-// the pid file (process group first, falling back to the pid) and removes it.
+// the pid file and every process descended from it (found via /proc ppid),
+// children first, TERM then KILL, and removes the pid file. It uses only
+// POSIX sh, awk and /proc, and never touches unrelated processes.
 func killCommand(token string) string {
 	f := runPidFile(token)
 	return "p=$(cat " + f + " 2>/dev/null); [ -n \"$p\" ] || exit 0; " +
-		"kill -TERM -$p 2>/dev/null || kill -TERM $p 2>/dev/null; sleep 1; " +
-		"kill -KILL -$p 2>/dev/null || kill -KILL $p 2>/dev/null; rm -f " + f
+		"kids(){ awk -v p=\"$1\" '{n=FILENAME; gsub(/[^0-9]/,\"\",n); s=$0; sub(/^.*\\) /,\"\",s); split(s,a,\" \"); if (a[2]==p) print n}' /proc/[0-9]*/stat 2>/dev/null; }; " +
+		"tree(){ echo \"$1\"; for c in $(kids \"$1\"); do tree \"$c\"; done; }; " +
+		"all=$(tree \"$p\"); r=; for x in $all; do r=\"$x $r\"; done; " +
+		"kill -TERM $r 2>/dev/null; sleep 1; kill -KILL $r 2>/dev/null; rm -f " + f
 }
 
 func killInContainer(containerName, token string) {
