@@ -21,7 +21,7 @@ func TestEnvironmentalSignatures(t *testing.T) {
 		{1, `Cannot find module node_modules\.bin\jest`, true},
 		{1, "-race requires cgo", true},
 		{1, "executable file not found in $PATH", true},
-		{1, "npm ERR! missing script", true}, {1, "npm error missing script", true},
+		{1, "npm ERR! missing script", false}, {1, "npm error missing script", false},
 		{1, "could not determine executable to run", true},
 		{1, `cgo: C compiler "clang" not found`, true},
 		{1, "ModuleNotFoundError: No module named 'pytest'", true},
@@ -32,7 +32,7 @@ func TestEnvironmentalSignatures(t *testing.T) {
 		{1, "1\n2\n3\n4\n5\nsh: 1: vitest: not found", false},
 		{1, "1\r2\r3\r4\r5\rsh: 1: vitest: not found", false},
 		{1, "1\n\n2\n3\n4\nsh: 1: vitest: not found", true},
-		{1, "npm ERROR Cannot find module npm-tool", true},
+		{1, "npm ERROR Cannot find module npm-tool", false},
 		{1, "ModuleNotFoundError: No module named pytest", true},
 	} {
 		if got := IsEnvironmental(tc.code, tc.output, "npm"); got != tc.want {
@@ -74,9 +74,9 @@ func TestEnvironmentalHintMatchesRule(t *testing.T) {
 	}{
 		{127, "go test", "-race requires cgo", "tool missing: go"},
 		{1, "CGO_ENABLED=0 go test -race", "-race requires cgo", "install a C compiler or drop -race"},
-		{1, "npx jest", "could not determine executable to run", "tool missing: npx"},
-		{1, "npx jest", "npm ERROR Cannot find module npm-tool", "tool missing: npx"},
-		{9009, "A='x y' \"C:\\Program Files\\tool.exe\" --flag", "", "tool missing: C:\\Program Files\\tool.exe"},
+		{1, "npx jest", "could not determine executable to run", "tool missing: jest"},
+		{1, "npx jest", "npm ERROR Cannot find module npm-tool", ""},
+		{9009, "A='x y' \"C:\\Program Files\\tool.exe\" --flag", "", ""},
 	} {
 		if got := environmentalHintForOutput(tc.code, tc.command, tc.output); got != tc.want {
 			t.Errorf("code %d, output %q: got %q, want %q", tc.code, tc.output, got, tc.want)

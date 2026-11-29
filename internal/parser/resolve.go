@@ -99,12 +99,20 @@ func isEnvAssignment(tok string) bool {
 
 // FirstProgram returns the first program token after any leading environment assignments.
 func FirstProgram(command string) string {
-	for _, segment := range splitShellSegments(command) {
-		for _, token := range tokenizeSegment(segment) {
-			if !isEnvAssignment(token) {
-				return token
-			}
+	for depth := 0; depth < 4; depth++ {
+		segments := splitShellSegments(command)
+		if len(segments) == 0 {
+			return ""
 		}
+		toks, inner := stripWrappers(tokenizeSegment(segments[0]))
+		if inner != "" {
+			command = inner
+			continue
+		}
+		if len(toks) > 0 {
+			return toks[0]
+		}
+		return ""
 	}
 	return ""
 }
@@ -195,6 +203,8 @@ func stripWrappers(toks []string) (rest []string, inner string) {
 			next = toolBasename(after[0])
 		}
 		switch {
+		case name == "env":
+			toks = skipFlags(toks[1:])
 		case name == "time":
 			toks = toks[1:]
 		case name == "npx" || name == "bunx":

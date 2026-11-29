@@ -119,11 +119,8 @@ type pythonStringScan struct {
 
 func newPythonStringScan(repoDir string, idx *pyModuleIndex) *pythonStringScan {
 	s := &pythonStringScan{repoDir: repoDir, literals: map[string][]string{}}
-	s.files = append(s.files, idx.tests...)
 	for f := range idx.files {
-		if path.Base(f) == "conftest.py" {
-			s.files = append(s.files, f)
-		}
+		s.files = append(s.files, f)
 	}
 	sort.Strings(s.files)
 	return s
@@ -158,7 +155,7 @@ func (s *pythonStringScan) dynamicRepo() bool {
 		if err != nil {
 			continue
 		}
-		if strings.Contains(string(b), "pytest_plugins") || strings.Contains(string(b), "DJANGO_SETTINGS_MODULE") {
+		if strings.Contains(string(b), "pytest_plugins") || strings.Contains(string(b), "DJANGO_SETTINGS_MODULE") || strings.Contains(string(b), "entry-points") || strings.Contains(string(b), "entry_points") {
 			s.dynamic = 1
 			break
 		}
@@ -170,6 +167,7 @@ func (s *pythonStringScan) dynamicRepo() bool {
 func (s *pythonStringScan) refs(idx *pyModuleIndex, f string) []string {
 	f = cleanSlash(f)
 	var names []string
+	paths := []string{f}
 	for _, root := range idx.roots {
 		root = path.Clean(filepath.ToSlash(root))
 		sub := f
@@ -179,6 +177,7 @@ func (s *pythonStringScan) refs(idx *pyModuleIndex, f string) []string {
 			}
 			sub = strings.TrimPrefix(f, root+"/")
 		}
+		paths = append(paths, sub)
 		sub = strings.TrimSuffix(sub, ".py")
 		sub = strings.TrimSuffix(sub, "/__init__")
 		if sub == "" || sub == "__init__" {
@@ -193,7 +192,17 @@ func (s *pythonStringScan) refs(idx *pyModuleIndex, f string) []string {
 		}
 	lits:
 		for _, lit := range s.read(tf) {
+			for _, p := range paths {
+				if strings.Contains(lit, p) {
+					out = append(out, tf)
+					break lits
+				}
+			}
 			for _, n := range names {
+				if isPythonTestFile(path.Base(tf)) && !strings.Contains(n, ".") && strings.Contains(lit, "-m "+n) {
+					out = append(out, tf)
+					break lits
+				}
 				if pyStringMentions(lit, n) {
 					out = append(out, tf)
 					break lits

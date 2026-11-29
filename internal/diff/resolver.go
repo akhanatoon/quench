@@ -388,6 +388,12 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			return resolvedJSTargets(check, targets)
 		}
 		tests, graphDecided := resolvePythonTests(workDir, append(append([]string(nil), matched...), deletedConftests...))
+		if len(tests) == 0 && !graphDecided {
+			tests = pythonDirectoryFallback(workDir)
+			if len(tests) == 0 {
+				return ResolvedCheck{Command: expandFullSuiteCommand(workDir, check.Command), WorkingDir: check.WorkingDir, FullSuite: true, FullSuiteReason: "no mapped tests found", MatchedFiles: matched}
+			}
+		}
 		if len(tests) == 0 {
 			reason := "no mapped tests found for changed files"
 			if graphDecided {
@@ -744,9 +750,17 @@ func resolvePythonTests(repoDir string, pyFiles []string) ([]string, bool) {
 	reverse := pythonReverseGraph(repoDir, idx)
 	graphDecided := false
 	strs := newPythonStringScan(repoDir, idx)
+	for f := range idx.files {
+		reverse[f] = append(reverse[f], strs.refs(idx, f)...)
+	}
 	addConftestTests := func(f string) {
 		for _, t := range pythonTestsUnder(repoDir, path.Dir(f)) {
 			seen[t] = struct{}{}
+		}
+	}
+	for _, f := range pyFiles {
+		if path.Base(f) == "__init__.py" || pythonDynamicallyLoaded(f) || strs.dynamicRepo() || !idx.ok {
+			return nil, false
 		}
 	}
 	for _, f := range pyFiles {
@@ -772,19 +786,6 @@ func resolvePythonTests(repoDir string, pyFiles []string) ([]string, bool) {
 			}
 			continue
 		}
-		if base == "__init__.py" {
-			dir := stripPythonSrcRoot(path.Dir(f), srcRoots)
-			for _, cand := range []string{
-				path.Join("tests", dir),
-				"tests",
-			} {
-				if relDirHasPyTests(repoDir, cand) {
-					seen[cand] = struct{}{}
-					break
-				}
-			}
-			continue
-		}
 
 		stem := strings.TrimSuffix(base, path.Ext(base))
 		dir := path.Dir(f)
@@ -800,14 +801,6 @@ func resolvePythonTests(repoDir string, pyFiles []string) ([]string, bool) {
 		}
 
 		matchedAny := testImporters > 0
-		for _, ref := range strs.refs(idx, f) {
-			if path.Base(ref) == "conftest.py" {
-				addConftestTests(ref)
-			} else {
-				seen[ref] = struct{}{}
-			}
-			matchedAny = true
-		}
 		for _, cand := range candidates {
 			if relFileExists(repoDir, cand) {
 				seen[cand] = struct{}{}
@@ -831,8 +824,10 @@ func resolvePythonTests(repoDir string, pyFiles []string) ([]string, bool) {
 
 		dirCandidates := []string{
 			cleanSlash(path.Join("tests", strippedDir)),
+			cleanSlash(path.Join("test", strippedDir)),
 			cleanSlash(dir),
 			"tests",
+			"test",
 		}
 		for _, dc := range dirCandidates {
 			if relDirHasPyTests(repoDir, dc) {
@@ -848,6 +843,31 @@ func resolvePythonTests(repoDir string, pyFiles []string) ([]string, bool) {
 	}
 	sort.Strings(out)
 	return out, graphDecided && len(out) == 0
+}
+
+// pythonDirectoryFallback selects every indexed test directory when mapping is uncertain.
+func pythonDirectoryFallback(repoDir string) []string {
+	tests := pythonTestsUnder(repoDir, ".")
+	if len(tests) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, f := range tests {
+		switch {
+		case strings.HasPrefix(f, "tests/"):
+			seen["tests"] = true
+		case strings.HasPrefix(f, "test/"):
+			seen["test"] = true
+		default:
+			seen[f] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for f := range seen {
+		out = append(out, f)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // pythonTestsUnder lists test files below a repo-relative directory.

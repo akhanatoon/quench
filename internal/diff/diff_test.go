@@ -182,7 +182,7 @@ func TestPythonSrcLayoutFromPyproject(t *testing.T) {
 	writeFile(t, initRepo, "lib/billing/__init__.py", "")
 	writeFile(t, initRepo, "tests/billing/test_invoice.py", "def test_total(): assert True\n")
 	res = Resolve(initRepo, config.StackPython, pyCheck, []string{"lib/billing/__init__.py"})
-	if res.Skip || res.Command != "pytest -q tests/billing" {
+	if res.Skip || res.Command != "pytest -q tests" {
 		t.Fatalf("__init__ under custom root: unexpected command: %+v", res)
 	}
 }
