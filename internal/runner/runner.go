@@ -28,6 +28,10 @@ type Options struct {
 	Fix              bool
 	Compact          bool
 	ForceFull        bool
+
+	// OnCheckDone, when set, is invoked (serialized) as each selected check
+	// finishes, including skipped and cached ones. done counts 1..total.
+	OnCheckDone func(result CheckResult, done, total int)
 }
 
 // Run executes diff-aware checks against sb in parallel while preserving configured check order.
@@ -68,6 +72,11 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 		if cachedRep, hit := LoadMemo(memoKey, 15*time.Minute); hit {
 			cachedRep.Cached = true
 			cachedRep.DurationMs = time.Since(started).Milliseconds()
+			if opts.OnCheckDone != nil {
+				for i, ch := range cachedRep.Checks {
+					opts.OnCheckDone(ch, i+1, len(cachedRep.Checks))
+				}
+			}
 			if opts.Compact {
 				cachedRep.Checks = compactChecks(cachedRep.Checks)
 			}
@@ -90,6 +99,17 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 	results := make([]CheckResult, len(selected))
 	anyActive := false
 	fullSuite := false
+	var doneMu sync.Mutex
+	doneCount := 0
+	notifyDone := func(idx int) {
+		if opts.OnCheckDone == nil {
+			return
+		}
+		doneMu.Lock()
+		defer doneMu.Unlock()
+		doneCount++
+		opts.OnCheckDone(results[idx], doneCount, len(selected))
+	}
 	var scopeReason string
 
 	for i, ch := range selected {
@@ -113,6 +133,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 				WorkingDir: ch.WorkingDir,
 				SkipReason: res.SkipReason,
 			}
+			notifyDone(i)
 		} else {
 			anyActive = true
 		}
@@ -155,6 +176,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						SkipReason: SkipReasonFailFast,
 					}
 					statusByName[p.cfg.Name] = StatusSkipped
+					notifyDone(p.index)
 				}
 				continue
 			}
@@ -177,12 +199,14 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						SkipReason: SkipReasonDepFailedPrefix + dep,
 					}
 					statusByName[p.cfg.Name] = StatusDepFailed
+					notifyDone(p.index)
 					continue
 				}
 
 				wg.Add(1)
 				go func(plan plannedCheck) {
 					defer wg.Done()
+					defer notifyDone(plan.index)
 					if sem != nil {
 						sem <- struct{}{}
 						defer func() { <-sem }()
@@ -476,7 +500,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 		}
 	}
 
-	if !opts.NoCache && !opts.Fix && !opts.ForceFull && memoKey != "" && anyActive {
+	if !opts.NoCache && !opts.Fix && !opts.ForceFull && memoKey != "" && anyActive && ctx.Err() == nil {
 		memoReport := *report
 		memoReport.Checks = results
 		SaveMemo(memoKey, &memoReport)

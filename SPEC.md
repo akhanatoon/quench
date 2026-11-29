@@ -51,7 +51,7 @@ quench/
 │   │   ├── python.go           # ruff, mypy/pyright, pytest parser
 │   │   └── generic.go          # Fallback (son N anlamlı hata satırı + file:line çıkarımı)
 │   ├── mcp/
-│   │   └── server.go           # stdio MCP sunucusu (verify_changes, sandbox_status, sandbox_reset)
+│   │   └── server.go           # stdio MCP sunucusu (verify_changes, explain_scope, get_last_report, sandbox_status, sandbox_reset)
 │   └── cli/
 │       ├── root.go             # Global bayraklar (--dir / -C)
 │       ├── run.go              # quench run
@@ -214,6 +214,14 @@ Expose edilen tool'lar:
 3. **`sandbox_reset`**
    * Parametreler: `project_dir` (`string`, opsiyonel), `purge_cache` (`boolean`, opsiyonel)
    * Çıktı: Warm container'ı (ve `purge_cache: true` ise named cache volume'lerini) sıfırlar.
+4. **`explain_scope`**
+   * Parametreler: `project_dir`, `base_ref`, `checks`, `config` (hepsi opsiyonel; `verify_changes` ile aynı config/diff yolu).
+   * Çıktı: Hiçbir komut çalıştırmadan, check başına `{name, scope, scope_reason, command, matched_files_count, target_tests (en çok 20)}` ve `changed_files_count` / `deleted_files_count`.
+5. **`get_last_report`**
+   * Parametreler: `project_dir` (`string`, opsiyonel)
+   * Çıktı: Bu sunucu sürecinin o dizin için ürettiği son `verify_changes` raporu (compact biçim, bellek içi); yoksa hata sonucu.
+
+**Eşzamanlılık, iptal, ilerleme.** `tools/call` istekleri kendi goroutine'inde (en çok 4 eşzamanlı) çalışır; uzun bir `verify_changes` sırasında `ping`, `tools/list` ve diğer çağrılar yanıtlanır. `notifications/cancelled` (`params.requestId`) ilgili isteğin context'ini iptal eder: yanıt gönderilmez ve yerel (`local`) modda `cmd`/`sh` çocuk süreç ağacı öldürülür (Windows'ta `taskkill /T /F`, Unix'te süreç grubu SIGKILL; Docker modunda yalnızca `docker exec` istemcisi sonlanır). İstek `params._meta.progressToken` taşıyorsa her check bitişinde (atlanan/önbellekten gelenler dahil) `notifications/progress` (`progress`, `total`, `message`) gönderilir; bildirimler hiçbir zaman son yanıttan sonra yazılmaz. stdin EOF'ta sürmekte olan istekler tamamlanıp yanıtlanır; sunucu context'i iptal edilirse hepsi iptal edilir.
 
 ---
 
