@@ -5,6 +5,17 @@ All notable changes to `quench` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-11-29
+
+### Added
+- **MCP `verify_changes` config & timeout (`config`, `timeout`)**: The `verify_changes` tool accepts `config` (a path or `ref:path`, read via git like `--config`) and a per-call `timeout`, so agents can verify against another branch's config without file copying.
+- **Local run telemetry & `quench stats`**: CLI and MCP runs record compact local history (never uploaded), and the new `quench stats` command summarizes run counts, pass rates, and durations.
+- **Python `src` layout detection**: The diff resolver reads `pyproject.toml` (`[tool.setuptools.packages.find] where`, `[tool.setuptools.package-dir]`, `[tool.hatch.build.targets.wheel] packages`) and falls back to `src/`, so changed files under `src/` map to the right Python tests (fixes #6).
+- **Contributor & security docs**: Added `CONTRIBUTING.md`, `SECURITY.md`, and GitHub issue/PR templates.
+
+### Changed
+- **`quench init` ergonomics**: Generated `quench.yaml` now emits `default_timeout: 120s` and hints for the v0.1.3 features (`--config ref:path`, `checks[].env`, `--timeout`).
+
 ## [0.1.3] - 2026-11-27
 
 ### Added
@@ -54,6 +65,7 @@ Initial public alpha release of `quench` — a single-binary Go CLI and native `
   - Commands: `init`, `run`, `watch`, `warm`, `hook`, `bench`, `doctor`, and `mcp` (`install --client claude|codex|cursor|opencode`).
   - MCP tools (`verify_changes`, `sandbox_status`, `sandbox_reset`) confined to the startup workspace root by default (additional roots require explicit `--allow-dir` or `QUENCH_MCP_ALLOW_DIRS`).
 
+[0.1.4]: https://github.com/akhanatoon/quench/releases/tag/v0.1.4
 [0.1.3]: https://github.com/akhanatoon/quench/releases/tag/v0.1.3
 [0.1.2]: https://github.com/akhanatoon/quench/releases/tag/v0.1.2
 [0.1.1]: https://github.com/akhanatoon/quench/releases/tag/v0.1.1
