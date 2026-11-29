@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,7 +67,9 @@ func runRetry(t *testing.T, ch config.CheckConfig, cfgRetries int, override *int
 	memoDir = t.TempDir()
 	t.Cleanup(func() { memoDir = old })
 	ch.Name = "t"
-	ch.Command = "run-tests"
+	if ch.Command == "" {
+		ch.Command = "run-tests"
+	}
 	ch.Scope = config.ScopeProject
 	ch.Timeout = "10s"
 	cfg := &config.Config{Version: 1, Mode: config.ModeLocal, DefaultRetries: cfgRetries, Checks: []config.CheckConfig{ch}}
@@ -190,5 +193,46 @@ func TestAuditFlakyPassThenFullFailureCountsNormally(t *testing.T) {
 	audit := CompareAudit(narrow, full)
 	if len(audit.FalseNegatives) != 1 || audit.FalseNegatives[0].Check != "test" {
 		t.Fatalf("flaky narrow pass should be a false negative: %+v", audit)
+	}
+}
+
+func TestRetryEmptyKindAndParserUsesCommandDetection(t *testing.T) {
+	res, _, _ := runRetry(t, config.CheckConfig{Command: "go test ./...", Retries: 1}, 0, nil, failRes, passRes)
+	if !res.Flaky || res.Attempts != 2 {
+		t.Fatalf("go test should be retry-eligible: %+v", res)
+	}
+	res, sb, _ := runRetry(t, config.CheckConfig{Command: "golangci-lint run", Retries: 1}, 0, nil, failRes, passRes)
+	if res.Flaky || sb.calls != 1 {
+		t.Fatalf("golangci-lint must not retry: %+v calls=%d", res, sb.calls)
+	}
+}
+
+func TestRetryRawBytesCountFinalAttemptOnly(t *testing.T) {
+	big := sandbox.ExecResult{ExitCode: 1, Combined: goTestFail + strings.Repeat("x", 5000)}
+	pass := sandbox.ExecResult{Combined: "ok"}
+	_, _, rep := runRetry(t, config.CheckConfig{Kind: config.KindTest, Parser: "go-test", Retries: 1}, 0, nil, big, pass)
+	_, _, base := runRetry(t, config.CheckConfig{Kind: config.KindTest, Parser: "go-test"}, 0, nil, pass)
+	if rep.OutputStats == nil || base.OutputStats == nil || rep.OutputStats.RawBytes != base.OutputStats.RawBytes {
+		t.Fatalf("raw bytes inflated by retries: %d vs %d", rep.OutputStats.RawBytes, base.OutputStats.RawBytes)
+	}
+}
+
+func TestRetryFlakyThenCleanRunWritesMemo(t *testing.T) {
+	old := memoDir
+	memoDir = t.TempDir()
+	t.Cleanup(func() { memoDir = old })
+	cfg := &config.Config{Version: 1, Mode: config.ModeLocal, Checks: []config.CheckConfig{{Name: "t", Command: "run-tests", Kind: config.KindTest, Parser: "go-test", Retries: 1, Scope: config.ScopeProject, Timeout: "10s"}}}
+	sb := &scriptSandbox{results: []sandbox.ExecResult{failRes, passRes}}
+	dir := retryRepo(t)
+	for i := 0; i < 2; i++ {
+		if _, err := Run(context.Background(), cfg, sb, Options{ProjectDir: dir}); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && memoFiles(t) != 0 {
+			t.Fatal("flaky run must not write memo")
+		}
+	}
+	if memoFiles(t) == 0 {
+		t.Fatal("clean run after flaky must write memo")
 	}
 }

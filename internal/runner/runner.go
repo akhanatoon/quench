@@ -228,6 +228,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 							}
 						}
 					}
+					var lastRawBytes int
 					execute := func() (sandbox.ExecResult, error) {
 						var (
 							res sandbox.ExecResult
@@ -240,7 +241,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						} else {
 							res, err = sb.Exec(runCtx, plan.resolved.WorkingDir, plan.resolved.Command, plan.cfg.ParsedTimeout())
 						}
-						totalRawBytes.Add(int64(len(res.Combined)))
+						lastRawBytes = len(res.Combined)
 						return res, err
 					}
 					execRes, execErr := execute()
@@ -257,6 +258,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						execRes, execErr = execute()
 						attempts++
 					}
+					totalRawBytes.Add(int64(lastRawBytes))
 					attemptsField := 0
 					if attempts > 1 {
 						attemptsField = attempts
@@ -343,7 +345,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						if firstFail != nil {
 							passed.Flaky = true
 							passed.Attempts = attempts
-							passed.FlakyFailures, _ = parseFailures(firstFail.Combined)
+							passed.FlakyFailures, passed.FlakyTruncated = parseFailures(firstFail.Combined)
 						}
 						results[plan.index] = passed
 						setStatus(StatusPassed)
@@ -534,7 +536,7 @@ func retryEligible(ch config.CheckConfig) bool {
 	if ch.Kind != "" {
 		return ch.Kind == config.KindTest
 	}
-	return slices.Contains(testParsers, strings.ToLower(strings.TrimSpace(ch.Parser)))
+	return slices.Contains(testParsers, parser.ResolveKind(ch.Parser, ch.Command))
 }
 
 // effectiveRetries resolves the retry budget: CLI override, then check retries, then default_retries.
