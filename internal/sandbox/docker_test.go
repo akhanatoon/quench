@@ -534,8 +534,8 @@ func TestTrackedCommandConstruction(t *testing.T) {
 	if !strings.Contains(cmd, "/tmp/quench-run-tok123.pid") {
 		t.Fatalf("pid file missing: %s", cmd)
 	}
-	if !strings.Contains(cmd, "command -v setsid") || !strings.Contains(cmd, "exec setsid sh -c ") || !strings.Contains(cmd, "else exec sh -c ") {
-		t.Fatalf("setsid detection/fallback missing: %s", cmd)
+	if strings.Contains(cmd, "setsid") || strings.Contains(cmd, "exec ") || !strings.HasPrefix(cmd, "sh -c ") {
+		t.Fatalf("wrapper must be a plain waiting sh -c (no setsid/exec): %s", cmd)
 	}
 	// The original command must be embedded only inside single quotes: no raw unquoted copy.
 	if strings.Contains(strings.ReplaceAll(cmd, shSingleQuote("echo $$ > /tmp/quench-run-tok123.pid; "+`export PATH="$PATH:/x"; echo 'it'"'"'s' && go test ./...`+"; rc=$?; rm -f /tmp/quench-run-tok123.pid; exit $rc"), ""), "go test") {
@@ -548,7 +548,7 @@ func TestTrackedCommandConstruction(t *testing.T) {
 
 func TestKillCommandTargetsOnlyTokenPid(t *testing.T) {
 	k := killCommand("tok123")
-	for _, want := range []string{"cat /tmp/quench-run-tok123.pid", "kill -TERM -$p", "kill -TERM $p", "kill -KILL -$p", "rm -f /tmp/quench-run-tok123.pid"} {
+	for _, want := range []string{"cat /tmp/quench-run-tok123.pid", "/proc/[0-9]*/stat", "kill -TERM $r", "kill -KILL $r", "rm -f /tmp/quench-run-tok123.pid"} {
 		if !strings.Contains(k, want) {
 			t.Fatalf("kill script missing %q: %s", want, k)
 		}
