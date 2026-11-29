@@ -101,8 +101,8 @@ func TestMCPStdioVerifyAndFixFlow(t *testing.T) {
 		"method":  "tools/list",
 	})
 	tools := listResp["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 3 {
-		t.Fatalf("expected 3 MCP tools, got %d", len(tools))
+	if len(tools) != 5 {
+		t.Fatalf("expected 5 MCP tools, got %d", len(tools))
 	}
 
 	// 4. tools/call verify_changes -> detect failure via project_dir override
