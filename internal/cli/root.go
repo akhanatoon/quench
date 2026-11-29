@@ -9,7 +9,7 @@ import (
 )
 
 var (
-	Version = "0.1.7"
+	Version = "0.6.0"
 	flagDir string
 )
 
