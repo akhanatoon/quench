@@ -98,6 +98,10 @@ quench run --base origin/main --config origin/main:quench.yaml --timeout 180s --
 quench run --format sarif
 quench run --format github
 
+# Measure scoping accuracy: also run the full suite and report checks the diff-scoped run missed
+quench run --local --audit
+quench stats
+
 # Continuous debounced watch mode inside warm sandbox
 quench watch --local
 
@@ -124,7 +128,7 @@ quench warm gc
 ## MCP Setup for Coding Agents
 
 `quench mcp` exposes three tools over `stdio` JSON-RPC 2.0 (all supporting optional `project_dir`, confined to the startup workspace root unless `--allow-dir` / `QUENCH_MCP_ALLOW_DIRS` is set):
-- `verify_changes` (`project_dir`, `base_ref`, `checks`, `mode`, `fail_fast`, `fix`, `compact`)
+- `verify_changes` (`project_dir`, `base_ref`, `checks`, `mode`, `fail_fast`, `fix`, `compact`, `config`, `timeout`, `audit`)
 - `sandbox_status` (`project_dir`)
 - `sandbox_reset` (`project_dir`, `purge_cache`)
 
@@ -204,7 +208,7 @@ Run diff-aware verification directly in pull requests with inline annotations:
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0
-- uses: akhanatoon/quench@v0.1.4
+- uses: akhanatoon/quench@v0.1.5
   with:
     base: ${{ github.event.pull_request.base.sha }}
     format: github
