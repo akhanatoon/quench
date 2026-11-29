@@ -59,7 +59,8 @@ var stackCriticalFiles = map[config.StackType]map[string]bool{
 		"uv.lock":          true,
 		"poetry.lock":      true,
 		"pytest.ini":       true,
-		"conftest.py":      true,
+		"tox.ini":          true,
+		"setup.cfg":        true,
 		"ruff.toml":        true,
 		".ruff.toml":       true,
 		"mypy.ini":         true,
@@ -259,7 +260,38 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 		}
 	}
 
-	if len(matched) == 0 && len(matchedDeleted) == 0 {
+	var deletedConftests []string
+	if effectiveStack == config.StackPython {
+		srcRoots := pythonSrcRoots(workDir)
+		for _, entry := range []struct {
+			files []string
+			verb  string
+		}{{scopedFiles, "modified"}, {scopedDeleted, "deleted"}} {
+			for _, f := range entry.files {
+				if path.Base(f) == "conftest.py" && stripPythonSrcRoot(path.Dir(f), srcRoots) == "." {
+					return ResolvedCheck{
+						Command:         expandFullSuiteCommand(workDir, check.Command),
+						WorkingDir:      check.WorkingDir,
+						FullSuite:       true,
+						FullSuiteReason: "critical file " + entry.verb + ": " + f,
+						MatchedFiles:    matched,
+					}
+				}
+			}
+		}
+		// A deleted nested conftest.py scopes to the tests below it, like a modified one.
+		var remaining []string
+		for _, f := range matchedDeleted {
+			if path.Base(f) == "conftest.py" {
+				deletedConftests = append(deletedConftests, f)
+			} else {
+				remaining = append(remaining, f)
+			}
+		}
+		matchedDeleted = remaining
+	}
+
+	if len(matched) == 0 && len(matchedDeleted) == 0 && len(deletedConftests) == 0 {
 		if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
 			return resolved
 		}
@@ -272,12 +304,18 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 
 	switch check.Scope {
 	case config.ScopeProject:
-		if len(matched) == 0 && len(matchedDeleted) > 0 {
+		if len(matched) == 0 && (len(matchedDeleted) > 0 || len(deletedConftests) > 0) {
+			reason := "deleted source file: "
+			if len(matchedDeleted) > 0 {
+				reason += matchedDeleted[0]
+			} else {
+				reason += deletedConftests[0]
+			}
 			return ResolvedCheck{
 				Command:         expandFullSuiteCommand(workDir, check.Command),
 				WorkingDir:      check.WorkingDir,
 				FullSuite:       true,
-				FullSuiteReason: "deleted source file: " + matchedDeleted[0],
+				FullSuiteReason: reason,
 				MatchedFiles:    matched,
 			}
 		}
@@ -349,12 +387,16 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			targets := jsCheckTargets(repoDir, workDir, workspace, check, changedFiles, deletedFiles, matched)
 			return resolvedJSTargets(check, targets)
 		}
-		tests := resolvePythonTests(workDir, matched)
+		tests, graphDecided := resolvePythonTests(workDir, append(append([]string(nil), matched...), deletedConftests...))
 		if len(tests) == 0 {
+			reason := "no mapped tests found for changed files"
+			if graphDecided {
+				reason = "no tests import the changed modules"
+			}
 			return ResolvedCheck{
 				WorkingDir: check.WorkingDir,
 				Skip:       true,
-				SkipReason: "no mapped tests found for changed files",
+				SkipReason: reason,
 			}
 		}
 		cmd := replacePlaceholders(check.Command, quoteArgs(matched), ".", strings.Join(quoteArgs(tests), " "))
@@ -380,6 +422,9 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 		targets := matched
 		if effectiveStack == config.StackNode && isJSTestCheck(check) {
 			targets = jsCheckTargets(repoDir, workDir, workspace, check, changedFiles, deletedFiles, matched)
+		}
+		if effectiveStack == config.StackPython {
+			targets = pythonConftestTargets(workDir, matched, deletedConftests)
 		}
 		filesArg := strings.Join(quoteArgs(targets), " ")
 		cmd := replacePlaceholders(check.Command, quoteArgs(targets), "./...", filesArg)
@@ -689,12 +734,38 @@ func stripPythonSrcRoot(dir string, roots []string) string {
 	return dir
 }
 
-// resolvePythonTests maps changed .py files to their matching test files, reverse-importing tests, or test directories.
-func resolvePythonTests(repoDir string, pyFiles []string) []string {
+// resolvePythonTests maps changed .py files to their matching test files, transitive
+// importing tests, or test directories. The bool reports that the import graph proved
+// some changed module has no importing tests and no directory fallback was used.
+func resolvePythonTests(repoDir string, pyFiles []string) ([]string, bool) {
 	seen := make(map[string]struct{})
 	srcRoots := pythonSrcRoots(repoDir)
+	idx := buildPythonModuleIndex(repoDir, srcRoots)
+	reverse := pythonReverseGraph(repoDir, idx)
+	graphDecided := false
+	strs := newPythonStringScan(repoDir, idx)
+	addConftestTests := func(f string) {
+		for _, t := range pythonTestsUnder(repoDir, path.Dir(f)) {
+			seen[t] = struct{}{}
+		}
+	}
 	for _, f := range pyFiles {
 		base := path.Base(f)
+		importers := bfsPythonImporters(reverse, []string{f})
+		testImporters, conftestHit := 0, false
+		for _, imp := range importers {
+			if isPythonTestFile(path.Base(imp)) {
+				seen[imp] = struct{}{}
+				testImporters++
+			} else if path.Base(imp) == "conftest.py" {
+				addConftestTests(imp)
+				conftestHit = true
+			}
+		}
+		if base == "conftest.py" {
+			addConftestTests(f)
+			continue
+		}
 		if isPythonTestFile(base) {
 			if relFileExists(repoDir, f) {
 				seen[f] = struct{}{}
@@ -728,21 +799,33 @@ func resolvePythonTests(repoDir string, pyFiles []string) []string {
 			cleanSlash(path.Join("tests", stem+"_test.py")),
 		}
 
-		matchedAny := false
+		matchedAny := testImporters > 0
+		for _, ref := range strs.refs(idx, f) {
+			if path.Base(ref) == "conftest.py" {
+				addConftestTests(ref)
+			} else {
+				seen[ref] = struct{}{}
+			}
+			matchedAny = true
+		}
 		for _, cand := range candidates {
 			if relFileExists(repoDir, cand) {
 				seen[cand] = struct{}{}
 				matchedAny = true
 			}
 		}
-
-		// Also include any test file under tests/ that directly imports this module
-		for _, rev := range FindPythonReverseTests(repoDir, []string{f}) {
-			seen[rev] = struct{}{}
-			matchedAny = true
+		if matchedAny {
+			continue
+		}
+		// An importing conftest.py already selected the tests below it.
+		if conftestHit {
+			continue
 		}
 
-		if matchedAny {
+		// The import graph is authoritative only when it indexed the whole repo and
+		// the repo has tests; otherwise keep the directory fallback.
+		if idx.ok && idx.files[cleanSlash(f)] && len(idx.tests) > 0 && !strs.dynamicRepo() && !pythonDynamicallyLoaded(f) {
+			graphDecided = true
 			continue
 		}
 
@@ -764,6 +847,58 @@ func resolvePythonTests(repoDir string, pyFiles []string) []string {
 		out = append(out, t)
 	}
 	sort.Strings(out)
+	return out, graphDecided && len(out) == 0
+}
+
+// pythonTestsUnder lists test files below a repo-relative directory.
+func pythonTestsUnder(repoDir, rel string) []string {
+	var out []string
+	root := filepath.Join(repoDir, filepath.FromSlash(rel))
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "__pycache__" || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if isPythonTestFile(d.Name()) {
+			if r, e := filepath.Rel(repoDir, p); e == nil {
+				out = append(out, filepath.ToSlash(r))
+			}
+		}
+		return nil
+	})
+	sort.Strings(out)
+	return out
+}
+
+// pythonConftestTargets replaces each changed or deleted nested conftest.py with the
+// test files below its directory, keeping the other changed files.
+func pythonConftestTargets(repoDir string, matched, deletedConftests []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(f string) {
+		if !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+	}
+	conftests := append([]string(nil), deletedConftests...)
+	for _, f := range matched {
+		if path.Base(f) == "conftest.py" {
+			conftests = append(conftests, f)
+		} else {
+			add(f)
+		}
+	}
+	for _, c := range conftests {
+		for _, t := range pythonTestsUnder(repoDir, path.Dir(c)) {
+			add(t)
+		}
+	}
 	return out
 }
 
