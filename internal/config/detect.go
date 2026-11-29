@@ -115,6 +115,12 @@ func DetectWorkspaces(projectDir string) []WorkspaceInfo {
 	// 1. Repository root
 	tryDir("")
 
+	// A go.work root without a go.mod: one workspace per `use` module, so every
+	// module gets its own checks (otherwise only names like "api" are found).
+	for _, dir := range goWorkUseDirs(projectDir) {
+		tryDir(dir)
+	}
+
 	for _, dir := range DiscoverJSWorkspaceDirs(projectDir) {
 		tryDir(dir)
 	}
@@ -648,4 +654,56 @@ func packageTestRunner(pkgDir string, cfg *Config) string {
 		return "jest"
 	}
 	return ""
+}
+
+var goWorkTokenRe = regexp.MustCompile(`"[^"]*"|`+"`"+`[^`+"`"+`]*`+"`"+`|[()]|[^[:space:]()"`+"`"+`]+`)
+
+// goWorkUseDirs lists the relative `use` directories of a go.work at projectDir
+// when the root has no go.mod of its own. Only directories under projectDir
+// that contain a go.mod are returned, in file order.
+func goWorkUseDirs(projectDir string) []string {
+	if fileExists(filepath.Join(projectDir, "go.mod")) {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(projectDir, "go.work"))
+	if err != nil {
+		return nil
+	}
+	var lines []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if i := strings.Index(l, "//"); i >= 0 {
+			l = l[:i]
+		}
+		lines = append(lines, l)
+	}
+	var out []string
+	inUse, block := false, false
+	for _, tok := range goWorkTokenRe.FindAllString(strings.Join(lines, "\n"), -1) {
+		if !inUse {
+			if tok == "use" {
+				inUse = true
+			}
+			continue
+		}
+		switch tok {
+		case "(":
+			block = true
+			continue
+		case ")":
+			inUse, block = false, false
+			continue
+		}
+		dir := strings.Trim(tok, "\"`")
+		if !block {
+			inUse = false
+		}
+		dir = filepath.ToSlash(filepath.Clean(filepath.FromSlash(dir)))
+		if dir == "." || filepath.IsAbs(dir) || strings.HasPrefix(dir, "..") {
+			continue
+		}
+		if fileExists(filepath.Join(projectDir, filepath.FromSlash(dir), "go.mod")) {
+			out = append(out, dir)
+		}
+	}
+	return out
 }

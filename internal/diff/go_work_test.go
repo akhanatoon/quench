@@ -74,6 +74,54 @@ func TestGoWorkAbsentPreservesModuleAndNoModuleBehavior(t *testing.T) {
 	}
 }
 
+func TestGoWorkNoRootModFullScopeListsUseModules(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", "..", "testdata", "go-work-nomod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := config.CheckConfig{Command: "go test {{packages}}", Scope: config.ScopeChangedPackages, Extensions: []string{".go"}}
+	result := ResolveFull(root, check)
+	if !result.FullSuite {
+		t.Fatalf("expected full suite: %+v", result)
+	}
+	if want := "go test ./api/... ./kyaml/..."; result.Command != want {
+		t.Fatalf("got %q, want %q", result.Command, want)
+	}
+	if got := expandFullSuiteCommand(root, "go vet {{packages}}"); got != "go vet ./api/... ./kyaml/..." {
+		t.Fatalf("vet: got %q", got)
+	}
+	cmd := exec.Command("go", "test", "./api/...", "./kyaml/...")
+	cmd.Dir = root
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go test: %v\n%s", err, output)
+	}
+}
+
+func TestGoWorkNoRootModSkipsMissingAndHandlesSingleLine(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "go.work", "go 1.23\nuse ./zeta\nuse (\n ./alpha\n ./gone\n)\n")
+	writeFile(t, root, "zeta/go.mod", "module example.com/zeta\n")
+	writeFile(t, root, "alpha/go.mod", "module example.com/alpha\n")
+	if got, want := expandFullSuiteCommand(root, "go vet {{packages}}"), "go vet ./alpha/... ./zeta/..."; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestGoWorkWithRootModKeepsDotDotDot(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "go.work", "go 1.23\nuse (\n .\n ./sub\n)\n")
+	writeFile(t, root, "go.mod", "module example.com/m\n")
+	writeFile(t, root, "sub/go.mod", "module example.com/m/sub\n")
+	if got := expandFullSuiteCommand(root, "go test {{packages}}"); got != "go test ./..." {
+		t.Fatalf("got %q", got)
+	}
+	single := t.TempDir()
+	writeFile(t, single, "go.mod", "module example.com/s\n")
+	if got := expandFullSuiteCommand(single, "go test {{packages}}"); got != "go test ./..." {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestGoWorkSkipsUnusedNestedModules(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "go.work", "go 1.23\nuse ( ./a ./b )\n")

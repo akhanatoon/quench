@@ -178,10 +178,16 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 	workDir := repoDir
 	scopedFiles := changedFiles
 	scopedDeleted := deletedFiles
+	var crossPkgs []string
+	var crossFull bool
+	var crossTrigger string
 	if check.WorkingDir != "" {
 		workDir = filepath.Join(repoDir, filepath.FromSlash(check.WorkingDir))
 		scopedFiles = filterToWorkingDir(changedFiles, check.WorkingDir)
 		scopedDeleted = filterToWorkingDir(deletedFiles, check.WorkingDir)
+		if effectiveStack == config.StackGo {
+			crossPkgs, crossFull, crossTrigger = goCrossModulePackages(repoDir, workDir, changedFiles, deletedFiles)
+		}
 		// Also check if root quench.yaml changed or was deleted
 		for _, f := range changedFiles {
 			if globalCriticalFiles[f] || (effectiveStack == config.StackNode && path.Dir(f) == "." && stackCriticalFiles[config.StackNode][f]) {
@@ -223,7 +229,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 				}
 			}
 		}
-		if effectiveStack != config.StackNode && len(scopedFiles) == 0 && len(scopedDeleted) == 0 {
+		if effectiveStack != config.StackNode && len(scopedFiles) == 0 && len(scopedDeleted) == 0 && len(crossPkgs) == 0 && !crossFull {
 			return ResolvedCheck{
 				WorkingDir: check.WorkingDir,
 				Skip:       true,
@@ -334,6 +340,10 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 		matchedDeleted = remaining
 	}
 
+	if len(matched) == 0 && len(matchedDeleted) == 0 && (len(crossPkgs) > 0 || crossFull) {
+		return resolveGoCrossModuleOnly(workDir, check, crossPkgs, crossFull, crossTrigger)
+	}
+
 	if len(matched) == 0 && len(matchedDeleted) == 0 && len(deletedConftests) == 0 {
 		return ResolvedCheck{
 			WorkingDir: check.WorkingDir,
@@ -359,7 +369,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 				MatchedFiles:    matched,
 			}
 		}
-		cmd := replacePlaceholders(check.Command, quoteArgs(matched), "./...", ".")
+		cmd := replacePlaceholders(check.Command, quoteArgs(matched), goFullPackages(workDir), ".")
 		return ResolvedCheck{
 			Command:      cmd,
 			WorkingDir:   check.WorkingDir,
@@ -387,6 +397,10 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 		allGoFiles = append(allGoFiles, matched...)
 		allGoFiles = append(allGoFiles, matchedDeleted...)
 		pkgs := resolveGoPackages(workDir, allGoFiles)
+		if crossFull {
+			return ResolvedCheck{Command: expandFullSuiteCommand(workDir, check.Command), WorkingDir: check.WorkingDir, FullSuite: true, FullSuiteReason: "go.work workspace unreadable; changed outside module: " + crossTrigger, MatchedFiles: matched}
+		}
+		pkgs = unionSorted(pkgs, crossPkgs)
 		if len(pkgs) == 0 {
 			if len(matchedDeleted) > 0 {
 				return ResolvedCheck{
@@ -473,7 +487,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			targets = pythonConftestTargets(workDir, matched, deletedConftests)
 		}
 		filesArg := strings.Join(quoteArgs(targets), " ")
-		cmd := replacePlaceholders(check.Command, quoteArgs(targets), "./...", filesArg)
+		cmd := replacePlaceholders(check.Command, quoteArgs(targets), goFullPackages(workDir), filesArg)
 		return ResolvedCheck{
 			Command:      cmd,
 			WorkingDir:   check.WorkingDir,
@@ -1099,10 +1113,36 @@ func expandFullSuiteCommand(repoDir string, cmd string) string {
 	if info, err := os.Stat(filepath.Join(repoDir, "tests")); err == nil && info.IsDir() {
 		testTarget = "tests"
 	}
-	out := strings.ReplaceAll(cmd, "{{packages}}", "./...")
+	out := strings.ReplaceAll(cmd, "{{packages}}", goFullPackages(repoDir))
 	out = strings.ReplaceAll(out, "{{files}}", ".")
 	out = strings.ReplaceAll(out, "{{tests}}", testTarget)
 	return strings.TrimSpace(out)
+}
+
+// goFullPackages is the {{packages}} expansion for a full-scope Go run. At a
+// go.work root without a go.mod, "./..." fails ("directory prefix . does not
+// contain modules listed in go.work"), so each existing `use` module directory
+// is listed instead, in sorted order.
+func goFullPackages(dir string) string {
+	if _, err := os.Stat(filepath.Join(dir, "go.work")); err != nil {
+		return "./..."
+	}
+	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+		return "./..."
+	}
+	var rels []string
+	for _, m := range goWorkspaceModules(dir) {
+		rel, err := filepath.Rel(dir, m.dir)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		rels = append(rels, "./"+filepath.ToSlash(rel)+"/...")
+	}
+	if len(rels) == 0 {
+		return "./..."
+	}
+	sort.Strings(rels)
+	return strings.Join(rels, " ")
 }
 
 func replacePlaceholders(cmd string, quotedFiles []string, pkgStr string, testsStr string) string {
