@@ -378,9 +378,22 @@ func ExpandJSReverseImporters(repoDir string, changedFiles []string) []string {
 
 func ExpandJSReverseImportersWS(repoRoot, workDirRel string, ws *jsWorkspace, changedRepoRel []string) []string {
 	changedRepoRel = append(append([]string(nil), changedRepoRel...), jsExternalImporterSeeds(repoRoot, ws, changedRepoRel)...)
+	return scanJSReverseImporters(repoRoot, workDirRel, ws, changedRepoRel, false).files
+}
+
+type jsReverseImporters struct {
+	files           []string
+	aliasDependency string
+	affectedSetup   bool
+}
+
+func scanJSReverseImporters(repoRoot, workDirRel string, ws *jsWorkspace, changedRepoRel []string, requirePathConfig bool) jsReverseImporters {
 	workDirRel = normalizeRepoRel(workDirRel)
 	workDir := filepath.Join(repoRoot, filepath.FromSlash(workDirRel))
 	cfg := loadTSPathConfig(workDir)
+	if requirePathConfig && cfg == nil {
+		return jsReverseImporters{}
+	}
 	if cfg != nil {
 		cfg.baseURL = path.Clean(path.Join(workDirRel, cfg.baseURL))
 	}
@@ -397,7 +410,7 @@ func ExpandJSReverseImportersWS(repoRoot, workDirRel string, ws *jsWorkspace, ch
 		}
 	}
 	if len(seeds) == 0 {
-		return nil
+		return jsReverseImporters{}
 	}
 	names := make([]string, 0, len(changedPackages))
 	for name := range changedPackages {
@@ -405,7 +418,7 @@ func ExpandJSReverseImportersWS(repoRoot, workDirRel string, ws *jsWorkspace, ch
 	}
 	affected := ws.transitiveDependents(names)
 	graph := map[string]map[string]bool{}
-	extra := map[string]bool{}
+	var result jsReverseImporters
 	_ = filepath.WalkDir(workDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -438,71 +451,197 @@ func ExpandJSReverseImportersWS(repoRoot, workDirRel string, ws *jsWorkspace, ch
 				}
 				graph[target][importer] = true
 			}
-			if ws != nil && !isRelativeJSSpecifier(spec) && !cfg.matches(spec) {
-				pkg, _ := ws.specPackage(spec)
-				owner := ws.packageOf(importer)
-				if pkg != nil && owner != nil && pkg != owner && affected[pkg.key()] && affected[owner.key()] {
-					extra[importer] = true
+			if ws != nil && !isRelativeJSSpecifier(spec) {
+				importerPkg := ws.packageOf(importer)
+				if cfg.matches(spec) {
+					if pkg := ws.packageOf(target); target != "" && pkg != nil && pkg != importerPkg && affected[pkg.key()] {
+						seeds[importer] = true
+						if label := pkg.label(); result.aliasDependency == "" || label < result.aliasDependency {
+							result.aliasDependency = label
+						}
+					}
+				} else if pkg, _ := ws.specPackage(spec); pkg != nil && importerPkg != nil && pkg != importerPkg && affected[pkg.key()] && affected[importerPkg.key()] {
+					seeds[importer] = true
 				}
 			}
 		}
 		return nil
 	})
-	queue := make([]string, 0, len(seeds)+len(extra))
-	for f := range seeds {
-		queue = append(queue, f)
-	}
-	for f := range extra {
-		if !seeds[f] {
-			seeds[f] = true
-			queue = append(queue, f)
-		}
-	}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for imp := range graph[cur] {
-			if !seeds[imp] {
-				seeds[imp] = true
-				queue = append(queue, imp)
-			}
-		}
-	}
-	var out []string
+	expandJSImporterSet(graph, seeds)
 	for f := range seeds {
 		if workDirRel != "" {
 			if !strings.HasPrefix(f, workDirRel+"/") {
 				continue
 			}
-			f = strings.TrimPrefix(f, workDirRel+"/")
 		}
-		out = append(out, f)
+		result.affectedSetup = result.affectedSetup || (!IsTestFile(f) && isJSTestSetup(f))
+		result.files = append(result.files, strings.TrimPrefix(f, workDirRel+"/"))
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(result.files)
+	return result
 }
 
-// jsExternalImporterSeeds maps shared sources outside packages to their direct
-// workspace importers, so those packages participate in dependency propagation.
-func jsExternalImporterSeeds(repoRoot string, ws *jsWorkspace, files []string) []string {
-	if ws == nil {
-		return nil
+func expandJSImporterSet(graph map[string]map[string]bool, files map[string]bool) {
+	queue := make([]string, 0, len(files))
+	for file := range files {
+		queue = append(queue, file)
 	}
-	outside := map[string]bool{}
-	missing := map[string]bool{}
-	for _, file := range files {
-		file = normalizeRepoRel(file)
-		if _, ok := jsScanExts[strings.ToLower(path.Ext(file))]; ok && ws.packageOf(file) == nil && file != ".." && !strings.HasPrefix(file, "../") {
-			outside[file] = true
-			if !isRegularRepoFile(repoRoot, file) {
-				missing[file] = true
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for importer := range graph[cur] {
+			if !files[importer] {
+				files[importer] = true
+				queue = append(queue, importer)
 			}
 		}
 	}
-	if len(outside) == 0 {
-		return nil
+}
+
+func isJSTestSetup(file string) bool {
+	base := strings.ToLower(path.Base(file))
+	switch path.Ext(base) {
+	case ".ts", ".js", ".mjs", ".cjs", ".mts", ".cts", ".jsx", ".tsx":
+	default:
+		return false
 	}
-	var seeds []string
+	return strings.HasPrefix(base, "vitest.config.") || strings.HasPrefix(base, "jest.config.") ||
+		strings.HasPrefix(base, "vitest.workspace.") || strings.HasPrefix(base, "playwright.config.") ||
+		strings.Contains(base, "setup") || strings.Contains(base, "test-env") || strings.Contains(base, "testenv")
+}
+
+type jsExternalChanges struct {
+	seeds            []string
+	escapingPackages map[*jsPackage]bool
+	unresolved       []string
+}
+
+func (changes jsExternalChanges) sharedFileReason(ws *jsWorkspace, workDirRel string) string {
+	if len(changes.unresolved) == 0 {
+		return ""
+	}
+	if changes.escapingPackages[ws.packageOf(workDirRel)] {
+		return "shared file changed: " + changes.unresolved[0]
+	}
+	return ""
+}
+
+func jsExternalImporterSeeds(repoRoot string, ws *jsWorkspace, files []string) []string {
+	return analyzeJSExternalChanges(repoRoot, ws, files).seeds
+}
+
+// analyzeJSExternalChanges follows reverse relative imports through shared files.
+func analyzeJSExternalChanges(repoRoot string, ws *jsWorkspace, files []string) jsExternalChanges {
+	if ws == nil {
+		return jsExternalChanges{}
+	}
+	seeds, missing, candidates := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, f := range files {
+		f = normalizeRepoRel(f)
+		owner := ws.packageOf(f)
+		if f == ".." || strings.HasPrefix(f, "../") || (owner != nil && owner.Dir != "") {
+			continue
+		}
+		ext := strings.ToLower(path.Ext(f))
+		if _, ok := jsScanExts[ext]; ok {
+			seeds[f] = true
+		} else if ext != "" && ext != ".md" {
+			seeds[f] = true
+			candidates[f] = true
+		}
+		if seeds[f] && !isRegularRepoFile(repoRoot, f) {
+			missing[f] = true
+		}
+	}
+	if len(seeds) == 0 {
+		return jsExternalChanges{}
+	}
+	result := jsExternalChanges{escapingPackages: map[*jsPackage]bool{}}
+	graph := map[string][]string{}
+	configs := map[*jsPackage]*tsPathConfig{}
+	jsWalkExternalSources(repoRoot, func(importer, source string) {
+		owner := ws.packageOf(importer)
+		var cfg *tsPathConfig
+		var specWorkspace *jsWorkspace
+		if len(candidates) > 0 && owner != nil {
+			specWorkspace = ws
+			var loaded bool
+			if cfg, loaded = configs[owner]; !loaded {
+				cfg = loadTSPathConfig(filepath.Join(repoRoot, filepath.FromSlash(owner.Dir)))
+				if cfg != nil {
+					cfg.baseURL = path.Clean(path.Join(owner.Dir, cfg.baseURL))
+				}
+				configs[owner] = cfg
+			}
+		}
+		for _, spec := range extractJSSpecifiersWS(source, cfg, specWorkspace) {
+			clean := spec
+			if i := strings.IndexAny(clean, "?#"); i >= 0 {
+				clean = clean[:i]
+			}
+			relative := isRelativeJSSpecifier(clean)
+			base := path.Clean(path.Join(path.Dir(importer), clean))
+			if relative && owner != nil && owner.Dir != "" && !owner.contains(base) {
+				result.escapingPackages[owner] = true
+			}
+			target := resolveJSSpecifierWithPaths(repoRoot, path.Dir(importer), spec, cfg, specWorkspace)
+			if target != "" {
+				graph[target] = append(graph[target], importer)
+			}
+			if len(missing) > 0 {
+				bases := []string{}
+				if relative {
+					bases = append(bases, base)
+				} else if cfg != nil {
+					bases = cfg.resolveCandidates(clean)
+				}
+				for _, candidate := range bases {
+					deleted := resolveJSBasePathWithExists(candidate, func(f string) bool { return missing[f] })
+					if deleted != "" && deleted != target {
+						graph[deleted] = append(graph[deleted], importer)
+					}
+				}
+			}
+		}
+	})
+	output := map[string]bool{}
+	for seed := range seeds {
+		seen := map[string]bool{seed: true}
+		queue := []string{seed}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			for _, importer := range graph[cur] {
+				if seen[importer] {
+					continue
+				}
+				seen[importer] = true
+				owner := ws.packageOf(importer)
+				if owner != nil && owner.Dir != "" {
+					output[importer] = true
+					delete(candidates, seed)
+				} else {
+					queue = append(queue, importer)
+				}
+			}
+		}
+	}
+	for importer := range output {
+		result.seeds = append(result.seeds, importer)
+	}
+	sort.Strings(result.seeds)
+	for _, f := range files {
+		f = normalizeRepoRel(f)
+		if candidates[f] {
+			result.unresolved = append(result.unresolved, f)
+			delete(candidates, f)
+		}
+	}
+
+	return result
+}
+
+func jsWalkExternalSources(repoRoot string, visit func(string, string)) {
 	_ = filepath.WalkDir(repoRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -522,42 +661,12 @@ func jsExternalImporterSeeds(repoRoot string, ws *jsWorkspace, files []string) [
 		if err != nil {
 			return nil
 		}
-		importer := normalizeRepoRel(rel)
-		if ws.packageOf(importer) == nil {
-			return nil
-		}
 		data, err := os.ReadFile(p)
-		if err != nil {
-			return nil
-		}
-		for _, spec := range extractJSRelativeSpecifiers(string(data)) {
-			target := resolveJSSpecifier(repoRoot, path.Dir(importer), spec)
-			if !outside[target] && len(missing) > 0 {
-				// Deleted sources cannot resolve on disk. Use the same candidate
-				// order against missing paths, even if another extension now resolves.
-				if idx := strings.IndexAny(spec, "?#"); idx >= 0 {
-					spec = spec[:idx]
-				}
-				base := path.Clean(path.Join(path.Dir(importer), spec))
-				target = resolveJSBasePathWithExists(base, func(candidate string) bool { return missing[candidate] })
-			}
-			if outside[target] {
-				seeds = append(seeds, importer)
-				break
-			}
+		if err == nil {
+			visit(normalizeRepoRel(rel), string(data))
 		}
 		return nil
 	})
-	sort.Strings(seeds)
-	return seeds
-}
-
-func extractJSRelativeSpecifiers(src string) []string {
-	return extractJSSpecifiers(src, nil)
-}
-
-func extractJSSpecifiers(src string, pathCfg *tsPathConfig) []string {
-	return extractJSSpecifiersWS(src, pathCfg, nil)
 }
 
 func extractJSSpecifiersWS(src string, pathCfg *tsPathConfig, ws *jsWorkspace) []string {
@@ -580,10 +689,6 @@ func extractJSSpecifiersWS(src string, pathCfg *tsPathConfig, ws *jsWorkspace) [
 		}
 	}
 	return specs
-}
-
-func resolveJSSpecifier(repoDir, importerDirRel, spec string) string {
-	return resolveJSSpecifierWithPaths(repoDir, importerDirRel, spec, nil)
 }
 
 func resolveJSSpecifierWithPaths(repoDir, importerDirRel, spec string, pathCfg *tsPathConfig, workspaces ...*jsWorkspace) string {
@@ -625,7 +730,7 @@ func resolveJSSpecifierWithPaths(repoDir, importerDirRel, spec string, pathCfg *
 				return pkg.Entry
 			}
 			for _, base := range []string{path.Join(pkg.Dir, sub), path.Join(pkg.Dir, "src", sub)} {
-				if base != pkg.Dir && strings.HasPrefix(base, pkg.Dir+"/") {
+				if base != pkg.Dir && pkg.contains(base) {
 					if result := resolveJSBasePath(repoDir, base); result != "" {
 						return result
 					}
