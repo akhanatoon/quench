@@ -38,7 +38,7 @@ Coding agents waste **minutes** and **thousands of context tokens** running full
 
 ### Key Capabilities
 
-1. **Diff-Aware + Transitive Dependency Graph** — Inspects staged, unstaged, untracked, **deleted**, and `--base <ref>` changes; resolves affected Go packages **plus full transitive reverse-importers** via stdlib `go/parser` (including `go.work` multi-module repos), transitive JS/TS imports across `package.json`/pnpm workspace packages & Vitest/Jest related tests, Python filename + reverse-import tests, and Rust cargo-workspace crate graphs (changed crates + dependents via `-p`). Automatically escalates to a full-suite run when critical manifests (`go.mod`, `package.json`, `tsconfig.json`, `pyproject.toml`, `Cargo.toml`) or deleted packages require it.
+1. **Diff-Aware + Transitive Dependency Graph** — Inspects staged, unstaged, untracked, **deleted**, and `--base <ref>` changes; resolves affected Go packages **plus full transitive reverse-importers** via stdlib `go/parser` (including `go.work` multi-module repos), transitive JS/TS imports across `package.json`/pnpm workspace packages & Vitest/Jest related tests, Python transitive import-graph tests, and Rust cargo-workspace crate graphs (changed crates + dependents via `-p`). Automatically escalates to a full-suite run when critical manifests (`go.mod`, `package.json`, `tsconfig.json`, `pyproject.toml`, `Cargo.toml`) or deleted packages require it.
 2. **Polyglot & Monorepo Zero-Config** — Detects root and nested workspaces (`apps/*`, `services/*`, `packages/*`, `backend/`, `frontend/`, `web/`, `api/`, `src-tauri/`) across **Go, Node/TypeScript, Python, and Rust** with per-check `working_dir` isolation.
 3. **Warm Docker Sandbox + Lockfile Hash Sync** — Keeps a per-repo background container (`quench-warm-<hash8>`) alive with named dependency cache volumes (`/go/pkg/mod`, `node_modules`, `pip`, `cargo/registry`). Hashes lockfiles so dependency installs run **only** when lockfiles actually change, and supports post-sync `network: none` isolation.
 4. **Token-Lean Output Contract + Compression Stats** — Swallows passing test noise, strips ANSI codes, deduplicates diagnostics, caps output at 10 unique failures (`file`, `line`, `symbol`, `message`, `suggested_scope`, `raw_excerpt`), and reports exact `output_stats` (`raw_bytes`, `report_bytes`, `reduction_pct`).
@@ -208,7 +208,7 @@ Run diff-aware verification directly in pull requests with inline annotations:
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0
-- uses: akhanatoon/quench@v0.1.6
+- uses: akhanatoon/quench@v0.1.7
   with:
     base: ${{ github.event.pull_request.base.sha }}
     format: github

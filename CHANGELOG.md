@@ -5,6 +5,20 @@ All notable changes to `quench` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7] - 2026-11-29
+
+### Added
+- **Python import graph**: Test selection follows real imports (absolute, relative, `from a.b import c`, `__init__` re-exports) transitively across src layouts, using a tokenizer that ignores strings, comments, and docstrings. Tests that reference a module by string (`importlib.import_module`, `mock.patch("app.x")`, `pytest_plugins`) are selected too.
+- **Seven new parsers**: `pyright` (JSON and text, separate from `mypy`), `biome`, `oxlint`, `nextest` (cargo-nextest), `node-test` (`node --test` TAP), `bun-test`, and `junit-xml` (JUnit reports from Maven, Gradle, and `dotnet test`).
+
+### Changed
+- **Parser selection by argv**: Commands are tokenized (segments, quotes, env assignments, wrappers such as `npx`, `pnpm --filter … exec`, `uv run`, `sh -c`, `docker run`) instead of substring-matched, so paths like `/opt/tscripts/run.sh` no longer pick the `tsc` parser.
+- **`conftest.py` scoping**: A nested `conftest.py` selects only the tests under its directory; a root-level one still runs the full suite. `tox.ini` and `setup.cfg` are now critical files.
+- **Conservative Python skips**: An unimported module skips its tests only when no dynamic loading is plausible (Django settings/migrations, `pytest_plugins`, string references all fall back to running the test directory).
+
+### Fixed
+- **CRLF tool output**: All parsers normalize Windows line endings before parsing.
+
 ## [0.1.6] - 2026-11-29
 
 ### Added
@@ -89,6 +103,7 @@ Initial public alpha release of `quench` — a single-binary Go CLI and native `
   - Commands: `init`, `run`, `watch`, `warm`, `hook`, `bench`, `doctor`, and `mcp` (`install --client claude|codex|cursor|opencode`).
   - MCP tools (`verify_changes`, `sandbox_status`, `sandbox_reset`) confined to the startup workspace root by default (additional roots require explicit `--allow-dir` or `QUENCH_MCP_ALLOW_DIRS`).
 
+[0.1.7]: https://github.com/akhanatoon/quench/releases/tag/v0.1.7
 [0.1.6]: https://github.com/akhanatoon/quench/releases/tag/v0.1.6
 [0.1.5]: https://github.com/akhanatoon/quench/releases/tag/v0.1.5
 [0.1.4]: https://github.com/akhanatoon/quench/releases/tag/v0.1.4
