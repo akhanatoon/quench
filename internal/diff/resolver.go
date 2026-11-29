@@ -45,14 +45,15 @@ var stackCriticalFiles = map[config.StackType]map[string]bool{
 		".cargo/config.toml":  true,
 	},
 	config.StackNode: {
-		"package.json":       true,
-		"package-lock.json":  true,
-		"pnpm-lock.yaml":     true,
-		"yarn.lock":          true,
-		"bun.lock":           true,
-		"bun.lockb":          true,
-		"tsconfig.json":      true,
-		"tsconfig.base.json": true,
+		"package.json":        true,
+		"package-lock.json":   true,
+		"pnpm-lock.yaml":      true,
+		"pnpm-workspace.yaml": true,
+		"yarn.lock":           true,
+		"bun.lock":            true,
+		"bun.lockb":           true,
+		"tsconfig.json":       true,
+		"tsconfig.base.json":  true,
 	},
 	config.StackPython: {
 		"pyproject.toml":   true,
@@ -111,6 +112,10 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 	if check.Stack != "" {
 		effectiveStack = check.Stack
 	}
+	var workspace *jsWorkspace
+	if effectiveStack == config.StackNode {
+		workspace = loadJSWorkspace(repoDir)
+	}
 
 	workDir := repoDir
 	scopedFiles := changedFiles
@@ -121,7 +126,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 		scopedDeleted = filterToWorkingDir(deletedFiles, check.WorkingDir)
 		// Also check if root quench.yaml changed or was deleted
 		for _, f := range changedFiles {
-			if globalCriticalFiles[f] {
+			if globalCriticalFiles[f] || (effectiveStack == config.StackNode && path.Dir(f) == "." && stackCriticalFiles[config.StackNode][f]) {
 				return ResolvedCheck{
 					Command:         expandFullSuiteCommand(workDir, check.Command),
 					WorkingDir:      check.WorkingDir,
@@ -132,7 +137,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			}
 		}
 		for _, f := range deletedFiles {
-			if globalCriticalFiles[f] {
+			if globalCriticalFiles[f] || (effectiveStack == config.StackNode && path.Dir(f) == "." && stackCriticalFiles[config.StackNode][f]) {
 				return ResolvedCheck{
 					Command:         expandFullSuiteCommand(workDir, check.Command),
 					WorkingDir:      check.WorkingDir,
@@ -143,6 +148,9 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			}
 		}
 		if len(scopedFiles) == 0 && len(scopedDeleted) == 0 {
+			if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
+				return resolved
+			}
 			return ResolvedCheck{
 				WorkingDir: check.WorkingDir,
 				Skip:       true,
@@ -180,6 +188,9 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 	}
 
 	if len(matched) == 0 && len(matchedDeleted) == 0 {
+		if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
+			return resolved
+		}
 		return ResolvedCheck{
 			WorkingDir: check.WorkingDir,
 			Skip:       true,
@@ -262,6 +273,10 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 				MatchedFiles:    matched,
 			}
 		}
+		if effectiveStack == config.StackNode && isJSTestCheck(check) {
+			targets := jsCheckTargets(repoDir, workDir, workspace, check, changedFiles, deletedFiles, matched)
+			return resolvedJSTargets(check, targets)
+		}
 		tests := resolvePythonTests(workDir, matched)
 		if len(tests) == 0 {
 			return ResolvedCheck{
@@ -291,11 +306,8 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			}
 		}
 		targets := matched
-		if effectiveStack == config.StackNode &&
-			strings.Contains(strings.ToLower(check.Name), "test") &&
-			!strings.Contains(check.Command, "vitest related") &&
-			!strings.Contains(check.Command, "--findRelatedTests") {
-			targets = filterByExtensions(ExpandJSReverseImporters(workDir, matched), check.Extensions)
+		if effectiveStack == config.StackNode && isJSTestCheck(check) {
+			targets = jsCheckTargets(repoDir, workDir, workspace, check, changedFiles, deletedFiles, matched)
 		}
 		filesArg := strings.Join(quoteArgs(targets), " ")
 		cmd := replacePlaceholders(check.Command, quoteArgs(targets), "./...", filesArg)

@@ -67,76 +67,128 @@ type tsPathConfig struct {
 }
 
 type tsConfigFile struct {
+	Extends         json.RawMessage `json:"extends"`
 	CompilerOptions struct {
-		BaseURL string              `json:"baseUrl"`
+		BaseURL *string             `json:"baseUrl"`
 		Paths   map[string][]string `json:"paths"`
 	} `json:"compilerOptions"`
 }
 
 func loadTSPathConfig(repoDir string) *tsPathConfig {
-	var data []byte
+	var configPath string
 	for _, name := range []string{"tsconfig.json", "jsconfig.json"} {
-		raw, err := os.ReadFile(filepath.Join(repoDir, name))
-		if err == nil {
-			data = raw
+		p := filepath.Join(repoDir, name)
+		if _, err := os.Stat(p); err == nil {
+			configPath = p
 			break
 		}
 	}
-	if len(data) == 0 {
+	if configPath == "" {
 		return nil
 	}
-
-	cleaned := stripJSONC(string(data))
-	var parsed tsConfigFile
-	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
+	type pathEntry struct {
+		targets []string
+		dir     string
+	}
+	type state struct {
+		base  string
+		paths map[string]pathEntry
+	}
+	var read func(string, int, map[string]bool) state
+	read = func(file string, depth int, active map[string]bool) state {
+		file, _ = filepath.Abs(file)
+		if depth > 5 || active[file] {
+			return state{}
+		}
+		active[file] = true
+		defer delete(active, file)
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return state{}
+		}
+		var cfg tsConfigFile
+		if json.Unmarshal([]byte(stripJSONC(string(data))), &cfg) != nil {
+			return state{}
+		}
+		var parents []string
+		var one string
+		if json.Unmarshal(cfg.Extends, &one) == nil {
+			parents = []string{one}
+		} else {
+			_ = json.Unmarshal(cfg.Extends, &parents)
+		}
+		var result state
+		for _, parent := range parents {
+			if !strings.HasPrefix(parent, "./") && !strings.HasPrefix(parent, "../") {
+				continue
+			}
+			f := filepath.Join(filepath.Dir(file), filepath.FromSlash(parent))
+			if _, err := os.Stat(f); err != nil && !strings.HasSuffix(f, ".json") {
+				f += ".json"
+			}
+			v := read(f, depth+1, active)
+			if v.base != "" {
+				result.base = v.base
+			}
+			if v.paths != nil {
+				if result.paths == nil {
+					result.paths = map[string]pathEntry{}
+				}
+				for k, targets := range v.paths {
+					result.paths[k] = targets
+				}
+			}
+		}
+		if cfg.CompilerOptions.BaseURL != nil {
+			result.base = filepath.Clean(filepath.Join(filepath.Dir(file), filepath.FromSlash(*cfg.CompilerOptions.BaseURL)))
+		}
+		if cfg.CompilerOptions.Paths != nil {
+			if result.paths == nil {
+				result.paths = map[string]pathEntry{}
+			}
+			for k, targets := range cfg.CompilerOptions.Paths {
+				result.paths[k] = pathEntry{targets: targets, dir: filepath.Dir(file)}
+			}
+		}
+		return result
+	}
+	v := read(configPath, 0, map[string]bool{})
+	if len(v.paths) == 0 {
 		return nil
 	}
-	if len(parsed.CompilerOptions.Paths) == 0 {
-		return nil
-	}
-
-	baseURL := normalizeRepoRel(parsed.CompilerOptions.BaseURL)
-	aliases := make([]tsPathAlias, 0, len(parsed.CompilerOptions.Paths))
-	for pattern, targets := range parsed.CompilerOptions.Paths {
+	aliases := make([]tsPathAlias, 0, len(v.paths))
+	for pattern, entry := range v.paths {
+		targets := entry.targets
 		if pattern == "" || len(targets) == 0 {
 			continue
 		}
-		var cleanTargets []string
+		a := tsPathAlias{prefix: pattern}
+		if idx := strings.IndexByte(pattern, '*'); idx >= 0 {
+			a.prefix = pattern[:idx]
+			a.suffix = pattern[idx+1:]
+			a.hasWild = true
+		}
 		for _, t := range targets {
-			t = strings.TrimSpace(filepath.ToSlash(t))
-			if t != "" {
-				cleanTargets = append(cleanTargets, t)
+			if strings.TrimSpace(t) != "" {
+				base := v.base
+				if base == "" {
+					base = entry.dir
+				}
+				rel, err := filepath.Rel(repoDir, filepath.Join(base, filepath.FromSlash(t)))
+				if err == nil {
+					a.targets = append(a.targets, filepath.ToSlash(rel))
+				}
 			}
 		}
-		if len(cleanTargets) == 0 {
-			continue
-		}
-		if idx := strings.IndexByte(pattern, '*'); idx >= 0 {
-			aliases = append(aliases, tsPathAlias{
-				prefix:  pattern[:idx],
-				suffix:  pattern[idx+1:],
-				hasWild: true,
-				targets: cleanTargets,
-			})
-		} else {
-			aliases = append(aliases, tsPathAlias{
-				prefix:  pattern,
-				hasWild: false,
-				targets: cleanTargets,
-			})
+		if len(a.targets) > 0 {
+			aliases = append(aliases, a)
 		}
 	}
-	if len(aliases) == 0 {
-		return nil
-	}
-
-	// Sort exact matches first, then longest prefix+suffix for deterministic specificity.
 	sort.Slice(aliases, func(i, j int) bool {
 		if aliases[i].hasWild != aliases[j].hasWild {
 			return !aliases[i].hasWild
 		}
-		li := len(aliases[i].prefix) + len(aliases[i].suffix)
-		lj := len(aliases[j].prefix) + len(aliases[j].suffix)
+		li, lj := len(aliases[i].prefix)+len(aliases[i].suffix), len(aliases[j].prefix)+len(aliases[j].suffix)
 		if li != lj {
 			return li > lj
 		}
@@ -145,11 +197,7 @@ func loadTSPathConfig(repoDir string) *tsPathConfig {
 		}
 		return aliases[i].suffix < aliases[j].suffix
 	})
-
-	return &tsPathConfig{
-		baseURL: baseURL,
-		aliases: aliases,
-	}
+	return &tsPathConfig{aliases: aliases}
 }
 
 func (c *tsPathConfig) matches(spec string) bool {
@@ -201,9 +249,6 @@ func (c *tsPathConfig) resolveCandidates(spec string) []string {
 				joined = path.Clean(expanded)
 			}
 			joined = strings.TrimPrefix(joined, "./")
-			if joined == ".." || strings.HasPrefix(joined, "../") {
-				continue
-			}
 			candidates = append(candidates, joined)
 		}
 	}
@@ -328,96 +373,112 @@ func isRelativeJSSpecifier(spec string) bool {
 // to on-disk paths, and returns the sorted, deduplicated transitive closure of
 // changedFiles plus all JS/TS importers.
 func ExpandJSReverseImporters(repoDir string, changedFiles []string) []string {
-	if len(changedFiles) == 0 {
-		return nil
-	}
+	return ExpandJSReverseImportersWS(repoDir, "", nil, changedFiles)
+}
 
-	var seeds []string
-	seenSeeds := make(map[string]struct{}, len(changedFiles))
-	for _, f := range changedFiles {
-		norm := normalizeRepoRel(f)
-		if norm == "" {
+func ExpandJSReverseImportersWS(repoRoot, workDirRel string, ws *jsWorkspace, changedRepoRel []string) []string {
+	workDirRel = normalizeRepoRel(workDirRel)
+	workDir := filepath.Join(repoRoot, filepath.FromSlash(workDirRel))
+	cfg := loadTSPathConfig(workDir)
+	if cfg != nil {
+		cfg.baseURL = path.Clean(path.Join(workDirRel, cfg.baseURL))
+	}
+	seeds := map[string]bool{}
+	affected := map[string]bool{}
+	for _, f := range changedRepoRel {
+		f = normalizeRepoRel(f)
+		if f == "" || f == ".." || strings.HasPrefix(f, "../") {
 			continue
 		}
-		if _, ok := seenSeeds[norm]; !ok {
-			seenSeeds[norm] = struct{}{}
-			seeds = append(seeds, norm)
+		seeds[f] = true
+		if p := ws.packageOf(f); p != nil {
+			affected[p.Name] = true
+			for n := range ws.transitiveDependents([]string{p.Name}) {
+				affected[n] = true
+			}
 		}
 	}
 	if len(seeds) == 0 {
 		return nil
 	}
-
-	pathCfg := loadTSPathConfig(repoDir)
-
-	// Build reverse adjacency graph: targetRel -> set of importerRel
-	revGraph := make(map[string]map[string]struct{})
-	_ = filepath.WalkDir(repoDir, func(p string, d fs.DirEntry, err error) error {
+	graph := map[string]map[string]bool{}
+	extra := map[string]bool{}
+	_ = filepath.WalkDir(workDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if d.IsDir() {
-			if p != repoDir {
-				if _, skip := jsSkipDirs[d.Name()]; skip {
+			if p != workDir {
+				if _, ok := jsSkipDirs[d.Name()]; ok {
 					return filepath.SkipDir
 				}
 			}
 			return nil
 		}
-
-		ext := strings.ToLower(filepath.Ext(d.Name()))
-		if _, ok := jsScanExts[ext]; !ok {
+		if _, ok := jsScanExts[strings.ToLower(filepath.Ext(d.Name()))]; !ok {
 			return nil
 		}
-
-		rel, relErr := filepath.Rel(repoDir, p)
-		if relErr != nil {
+		rel, e := filepath.Rel(repoRoot, p)
+		if e != nil {
 			return nil
 		}
-		importerRel := normalizeRepoRel(rel)
-		if importerRel == "" {
+		importer := normalizeRepoRel(rel)
+		data, e := os.ReadFile(p)
+		if e != nil {
 			return nil
 		}
-
-		data, readErr := os.ReadFile(p)
-		if readErr != nil {
-			return nil
-		}
-
-		importerDir := path.Dir(importerRel)
-		for _, spec := range extractJSSpecifiers(string(data), pathCfg) {
-			target := resolveJSSpecifierWithPaths(repoDir, importerDir, spec, pathCfg)
-			if target == "" || target == importerRel {
-				continue
+		for _, spec := range extractJSSpecifiersWS(string(data), cfg, ws) {
+			target := resolveJSSpecifierWithPaths(repoRoot, path.Dir(importer), spec, cfg, ws)
+			if target != "" && target != importer {
+				if graph[target] == nil {
+					graph[target] = map[string]bool{}
+				}
+				graph[target][importer] = true
 			}
-			if revGraph[target] == nil {
-				revGraph[target] = make(map[string]struct{})
+			if ws != nil && !isRelativeJSSpecifier(spec) && !cfg.matches(spec) {
+				pkg, _ := ws.specPackage(spec)
+				owner := ws.packageOf(importer)
+				if pkg != nil && owner != nil && pkg != owner && affected[pkg.Name] {
+					for _, changed := range changedRepoRel {
+						if cp := ws.packageOf(changed); cp != nil && cp != owner {
+							if ws.transitiveDependents([]string{cp.Name})[owner.Name] {
+								extra[importer] = true
+							}
+						}
+					}
+				}
 			}
-			revGraph[target][importerRel] = struct{}{}
 		}
 		return nil
 	})
-
-	// Transitive BFS closure (cycle-safe)
-	resultSet := make(map[string]struct{}, len(seeds))
-	queue := make([]string, 0, len(seeds))
-	for _, s := range seeds {
-		resultSet[s] = struct{}{}
-		queue = append(queue, s)
+	queue := make([]string, 0, len(seeds)+len(extra))
+	for f := range seeds {
+		queue = append(queue, f)
+	}
+	for f := range extra {
+		if !seeds[f] {
+			seeds[f] = true
+			queue = append(queue, f)
+		}
 	}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
-		for importer := range revGraph[cur] {
-			if _, visited := resultSet[importer]; !visited {
-				resultSet[importer] = struct{}{}
-				queue = append(queue, importer)
+		for imp := range graph[cur] {
+			if !seeds[imp] {
+				seeds[imp] = true
+				queue = append(queue, imp)
 			}
 		}
 	}
-
-	out := make([]string, 0, len(resultSet))
-	for f := range resultSet {
+	var out []string
+	for f := range seeds {
+		if workDirRel != "" {
+			if !strings.HasPrefix(f, workDirRel+"/") {
+				continue
+			}
+			f = strings.TrimPrefix(f, workDirRel+"/")
+		}
 		out = append(out, f)
 	}
 	sort.Strings(out)
@@ -429,6 +490,10 @@ func extractJSRelativeSpecifiers(src string) []string {
 }
 
 func extractJSSpecifiers(src string, pathCfg *tsPathConfig) []string {
+	return extractJSSpecifiersWS(src, pathCfg, nil)
+}
+
+func extractJSSpecifiersWS(src string, pathCfg *tsPathConfig, ws *jsWorkspace) []string {
 	seen := make(map[string]struct{})
 	var specs []string
 	for _, re := range []*regexp.Regexp{jsFromRe, jsSideEffectImportRe, jsRequireRe, jsDynamicImportRe} {
@@ -437,7 +502,7 @@ func extractJSSpecifiers(src string, pathCfg *tsPathConfig) []string {
 				continue
 			}
 			spec := m[1]
-			if !isRelativeJSSpecifier(spec) && !pathCfg.matches(spec) {
+			if pkg, _ := ws.specPackage(spec); !isRelativeJSSpecifier(spec) && !pathCfg.matches(spec) && pkg == nil {
 				continue
 			}
 			if _, ok := seen[spec]; ok {
@@ -454,7 +519,7 @@ func resolveJSSpecifier(repoDir, importerDirRel, spec string) string {
 	return resolveJSSpecifierWithPaths(repoDir, importerDirRel, spec, nil)
 }
 
-func resolveJSSpecifierWithPaths(repoDir, importerDirRel, spec string, pathCfg *tsPathConfig) string {
+func resolveJSSpecifierWithPaths(repoDir, importerDirRel, spec string, pathCfg *tsPathConfig, workspaces ...*jsWorkspace) string {
 	// Strip query or hash fragments if present (e.g. ./foo.js?raw).
 	if idx := strings.IndexAny(spec, "?#"); idx >= 0 {
 		spec = spec[:idx]
@@ -474,12 +539,33 @@ func resolveJSSpecifierWithPaths(repoDir, importerDirRel, spec string, pathCfg *
 
 	if pathCfg != nil {
 		for _, base := range pathCfg.resolveCandidates(spec) {
+			if base == ".." || strings.HasPrefix(base, "../") || path.IsAbs(base) {
+				continue
+			}
 			if resolved := resolveJSBasePath(repoDir, base); resolved != "" {
 				return resolved
 			}
 		}
 	}
 
+	if pathCfg.matches(spec) {
+		return ""
+	}
+	if len(workspaces) > 0 && workspaces[0] != nil {
+		pkg, sub := workspaces[0].specPackage(spec)
+		if pkg != nil {
+			if sub == "" {
+				return pkg.Entry
+			}
+			for _, base := range []string{path.Join(pkg.Dir, sub), path.Join(pkg.Dir, "src", sub)} {
+				if base != pkg.Dir && strings.HasPrefix(base, pkg.Dir+"/") {
+					if result := resolveJSBasePath(repoDir, base); result != "" {
+						return result
+					}
+				}
+			}
+		}
+	}
 	return ""
 }
 

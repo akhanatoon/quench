@@ -115,6 +115,10 @@ func DetectWorkspaces(projectDir string) []WorkspaceInfo {
 	// 1. Repository root
 	tryDir("")
 
+	for _, dir := range DiscoverJSWorkspaceDirs(projectDir) {
+		tryDir(dir)
+	}
+
 	// 2. Common direct sub-projects
 	directNames := []string{
 		"backend", "frontend", "web", "api", "core", "server", "client", "src-tauri", "cli",
@@ -172,6 +176,7 @@ func detectGo(projectDir string) *Config {
 	checks := []CheckConfig{
 		{
 			Name:       "vet",
+			Kind:       KindLint,
 			Command:    "go vet {{packages}}",
 			FixCommand: "gofmt -w {{files}}",
 			Scope:      ScopeChangedPackages,
@@ -182,6 +187,7 @@ func detectGo(projectDir string) *Config {
 		},
 		{
 			Name:       "test",
+			Kind:       KindTest,
 			Command:    "go test -json {{packages}}",
 			Scope:      ScopeChangedPackages,
 			Stack:      StackGo,
@@ -193,6 +199,7 @@ func detectGo(projectDir string) *Config {
 	if fileExists(filepath.Join(projectDir, ".golangci.yml")) || fileExists(filepath.Join(projectDir, ".golangci.yaml")) {
 		checks = append([]CheckConfig{{
 			Name:       "lint",
+			Kind:       KindLint,
 			Command:    "golangci-lint run {{packages}}",
 			FixCommand: "golangci-lint run --fix {{packages}}",
 			Scope:      ScopeChangedPackages,
@@ -329,6 +336,7 @@ func detectNode(projectDir string) *Config {
 	if hasTS {
 		checks = append(checks, CheckConfig{
 			Name:       "typecheck",
+			Kind:       KindTypecheck,
 			Command:    runner + " tsc --noEmit",
 			Scope:      ScopeProject,
 			Stack:      StackNode,
@@ -342,6 +350,7 @@ func detectNode(projectDir string) *Config {
 	if pkg.hasDep("eslint") || hasESLintCfg || (len(pkg.Dependencies) == 0 && len(pkg.DevDependencies) == 0) {
 		checks = append(checks, CheckConfig{
 			Name:       "lint",
+			Kind:       KindLint,
 			Command:    runner + " eslint {{files}}",
 			FixCommand: runner + " eslint --fix {{files}}",
 			Scope:      ScopeChangedFiles,
@@ -360,6 +369,7 @@ func detectNode(projectDir string) *Config {
 	case useJest && !useVitest:
 		checks = append(checks, CheckConfig{
 			Name:       "test",
+			Kind:       KindTest,
 			Command:    runner + " jest --findRelatedTests {{files}} --passWithNoTests",
 			Scope:      ScopeChangedFiles,
 			Stack:      StackNode,
@@ -370,6 +380,7 @@ func detectNode(projectDir string) *Config {
 	case useVitest:
 		checks = append(checks, CheckConfig{
 			Name:       "test",
+			Kind:       KindTest,
 			Command:    runner + " vitest related --run {{files}}",
 			Scope:      ScopeChangedFiles,
 			Stack:      StackNode,
@@ -380,6 +391,7 @@ func detectNode(projectDir string) *Config {
 	case hasCustomTestScript:
 		checks = append(checks, CheckConfig{
 			Name:       "test",
+			Kind:       KindTest,
 			Command:    "npm test",
 			Scope:      ScopeProject,
 			Stack:      StackNode,
@@ -390,6 +402,7 @@ func detectNode(projectDir string) *Config {
 	case len(pkg.Dependencies) == 0 && len(pkg.DevDependencies) == 0 && !hasTS:
 		checks = append(checks, CheckConfig{
 			Name:       "test",
+			Kind:       KindTest,
 			Command:    runner + " vitest related --run {{files}}",
 			Scope:      ScopeChangedFiles,
 			Stack:      StackNode,
@@ -402,6 +415,7 @@ func detectNode(projectDir string) *Config {
 	if len(checks) == 0 {
 		checks = append(checks, CheckConfig{
 			Name:       "test",
+			Kind:       KindTest,
 			Command:    "npm test",
 			Scope:      ScopeProject,
 			Stack:      StackNode,
@@ -453,6 +467,7 @@ func detectPython(projectDir string) *Config {
 	checks := []CheckConfig{
 		{
 			Name:       "lint",
+			Kind:       KindLint,
 			Command:    "ruff check {{files}}",
 			FixCommand: "ruff check --fix {{files}}",
 			Scope:      ScopeChangedFiles,
@@ -465,6 +480,7 @@ func detectPython(projectDir string) *Config {
 	if strings.Contains(pyprojectText, "[tool.mypy]") || fileExists(filepath.Join(projectDir, "mypy.ini")) {
 		checks = append(checks, CheckConfig{
 			Name:       "typecheck",
+			Kind:       KindTypecheck,
 			Command:    "mypy {{files}}",
 			Scope:      ScopeChangedFiles,
 			Stack:      StackPython,
@@ -475,6 +491,7 @@ func detectPython(projectDir string) *Config {
 	}
 	checks = append(checks, CheckConfig{
 		Name:       "test",
+		Kind:       KindTest,
 		Command:    "pytest -q {{tests}}",
 		Scope:      ScopeMappedTests,
 		Stack:      StackPython,

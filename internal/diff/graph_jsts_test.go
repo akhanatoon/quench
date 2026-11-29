@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -194,5 +195,105 @@ export const App = () => fmt('hi');`)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ExpandJSReverseImporters() =\n%v\nwant:\n%v", got, want)
+	}
+}
+
+func TestJSWorkspaceGraphAndCrossPackageImporters(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"package.json":                  `{"workspaces":["packages/*"]}`,
+		"packages/util/package.json":    `{"name":"@app/util","exports":{".":{"import":"./src/entry.ts","default":"./src/other.ts"}},"dependencies":{"@app/web":"*"}}`,
+		"packages/util/src/entry.ts":    `export const x = 1`,
+		"packages/util/src/other.ts":    `export const x = 2`,
+		"packages/util/src/deep.ts":     `export const y = 1`,
+		"packages/ui/package.json":      `{"name":"@app/ui","dependencies":{"@app/util":"workspace:*"}}`,
+		"packages/ui/src/index.ts":      `import '@app/util/deep'`,
+		"packages/web/package.json":     `{"name":"@app/web","devDependencies":{"@app/ui":"*"}}`,
+		"packages/web/src/page.ts":      `import '@app/ui'`,
+		"packages/web/src/page.test.ts": `import './page'`,
+	}
+	for f, c := range files {
+		writeTestFile(t, root, f, c)
+	}
+	ws := loadJSWorkspace(root)
+	if ws == nil {
+		t.Fatal("workspace missing")
+	}
+	if got := ws.byName["@app/util"].Entry; got != "packages/util/src/entry.ts" {
+		t.Fatalf("entry = %s", got)
+	}
+	if got := resolveJSSpecifierWithPaths(root, "packages/ui/src", "@app/util/deep", nil, ws); got != "packages/util/src/deep.ts" {
+		t.Fatalf("subpath = %s", got)
+	}
+	if !ws.transitiveDependents([]string{"@app/util"})["@app/web"] {
+		t.Fatal("missing transitive dependent")
+	}
+	got := ExpandJSReverseImportersWS(root, "packages/web", ws, []string{"packages/util/src/deleted.ts"})
+	want := []string{"src/page.test.ts", "src/page.ts"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+func TestTSConfigRelativeExtends(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "base.json", `{"compilerOptions":{"baseUrl":".","paths":{"@base/*":["shared/*"]}}}`)
+	writeTestFile(t, root, "app/tsconfig.json", `{"extends":["../missing", "../base"],"compilerOptions":{"paths":{"@app/*":["src/*"]}}}`)
+	writeTestFile(t, root, "shared/value.ts", `export {}`)
+	writeTestFile(t, root, "app/src/a.ts", `import '@app/a'`)
+	cfg := loadTSPathConfig(filepath.Join(root, "app"))
+	if cfg == nil {
+		t.Fatal("missing config")
+	}
+	if got := cfg.resolveCandidates("@base/value"); len(got) != 1 || got[0] != "../shared/value" {
+		t.Fatalf("parent alias: %v", got)
+	}
+	if got := cfg.resolveCandidates("@app/src/a"); len(got) != 1 || got[0] != "../src/src/a" {
+		t.Fatalf("inherited baseUrl candidates: %v", got)
+	}
+}
+
+func TestTSConfigInheritanceBaseOverrideAndPaths(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "base.json", `{"compilerOptions":{"baseUrl":"old","paths":{"@keep/*":["shared/*"],"@replace/*":["old/*"]}}}`)
+	writeTestFile(t, root, "app/tsconfig.json", `{"extends":"../base.json","compilerOptions":{"baseUrl":"new","paths":{"@replace/*":["replacement/*"]}}}`)
+	cfg := loadTSPathConfig(filepath.Join(root, "app"))
+	for spec, want := range map[string]string{"@keep/a": "new/shared/a", "@replace/a": "new/replacement/a"} {
+		got := cfg.resolveCandidates(spec)
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("%s: got %v, want %s", spec, got, want)
+		}
+	}
+}
+
+func TestTSConfigExtendsDepthAndCycle(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 7; i++ {
+		next := i + 1
+		content := fmt.Sprintf(`{"extends":"./c%d","compilerOptions":{"paths":{"@p%d":["file%d"]}}}`, next, i, i)
+		writeTestFile(t, root, fmt.Sprintf("c%d.json", i), content)
+	}
+	writeTestFile(t, root, "tsconfig.json", `{"extends":"./c0"}`)
+	cfg := loadTSPathConfig(root)
+	if !cfg.matches("@p4") || cfg.matches("@p5") {
+		t.Fatalf("depth limit: %+v", cfg)
+	}
+	writeTestFile(t, root, "c1.json", `{"extends":"./c0","compilerOptions":{"paths":{"@cycle":["cycle"]}}}`)
+	cfg = loadTSPathConfig(root)
+	if !cfg.matches("@cycle") || !cfg.matches("@p0") {
+		t.Fatalf("cycle: %+v", cfg)
+	}
+}
+
+func TestTSConfigParentAliasOutsideWorkdir(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "tsconfig.base.json", `{"compilerOptions":{"paths":{"@shared/*":["shared/*"]}}}`)
+	writeTestFile(t, root, "app/tsconfig.json", `{"extends":"../tsconfig.base"}`)
+	writeTestFile(t, root, "shared/value.ts", `export const value = 1`)
+	writeTestFile(t, root, "app/src/page.ts", `import { value } from '@shared/value'`)
+	got := ExpandJSReverseImportersWS(root, "app", nil, []string{"shared/value.ts"})
+	want := []string{"src/page.ts"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
