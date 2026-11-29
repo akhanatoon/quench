@@ -113,9 +113,11 @@ func TestMemoSaveAndLoad_RoundTrip(t *testing.T) {
 		},
 		Checks: []CheckResult{
 			{
-				Name:       "vet",
-				Status:     StatusPassed,
-				DurationMs: 88,
+				Name:        "vet",
+				Status:      StatusPassed,
+				Scope:       ScopeFull,
+				ScopeReason: "project scope",
+				DurationMs:  88,
 			},
 		},
 	}
@@ -130,7 +132,7 @@ func TestMemoSaveAndLoad_RoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected LoadMemo cache hit, got miss")
 	}
-	if got.Status != want.Status || got.DurationMs != want.DurationMs || len(got.Checks) != 1 || got.Checks[0].Name != "vet" {
+	if got.Status != want.Status || got.DurationMs != want.DurationMs || len(got.Checks) != 1 || got.Checks[0].Name != "vet" || got.Checks[0].Scope != ScopeFull || got.Checks[0].ScopeReason != "project scope" {
 		t.Fatalf("LoadMemo returned unexpected report: %+v", got)
 	}
 }

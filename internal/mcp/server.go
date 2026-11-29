@@ -239,6 +239,7 @@ func (s *Server) dispatchTool(ctx context.Context, p callToolParams) (*callToolR
 			NoCache          bool     `json:"no_cache"`
 			Fix              bool     `json:"fix"`
 			Compact          *bool    `json:"compact"`
+			Audit            bool     `json:"audit"`
 		}
 		if len(p.Arguments) > 0 {
 			if err := json.Unmarshal(p.Arguments, &args); err != nil {
@@ -296,7 +297,7 @@ func (s *Server) dispatchTool(ctx context.Context, p callToolParams) (*callToolR
 			compact = *args.Compact
 		}
 
-		report, err := runner.Run(ctx, cfg, sb, runner.Options{
+		opts := runner.Options{
 			ProjectDir:       projDir,
 			BaseRef:          args.BaseRef,
 			OnlyChecks:       args.Checks,
@@ -304,8 +305,8 @@ func (s *Server) dispatchTool(ctx context.Context, p callToolParams) (*callToolR
 			ChangedLinesOnly: args.ChangedLinesOnly,
 			NoCache:          args.NoCache,
 			Fix:              args.Fix,
-			Compact:          compact,
-		})
+		}
+		report, err := runner.Run(ctx, cfg, sb, opts)
 		if err != nil {
 			var daemonErr *sandbox.DaemonUnavailableError
 			if errors.As(err, &daemonErr) {
@@ -313,7 +314,26 @@ func (s *Server) dispatchTool(ctx context.Context, p callToolParams) (*callToolR
 			}
 			return errorToolResult(err.Error()), nil
 		}
+		if args.Audit {
+			fullOpts := opts
+			fullOpts.ForceFull = true
+			fullOpts.Fix = false
+			full, fullErr := runner.Run(ctx, cfg, sb, fullOpts)
+			if fullErr != nil {
+				return errorToolResult(fullErr.Error()), nil
+			}
+			report.Audit = runner.CompareAudit(report, full)
+		}
 		_ = history.Append(projDir, history.FromReport("mcp", report))
+		if compact {
+			checks := report.Checks[:0]
+			for _, ch := range report.Checks {
+				if ch.Status != runner.StatusSkipped {
+					checks = append(checks, ch)
+				}
+			}
+			report.Checks = checks
+		}
 		return jsonToolResult(report)
 
 	case "sandbox_status":
@@ -484,7 +504,7 @@ func toolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "verify_changes",
-			"description": "Run fast, diff-aware lint, typecheck, and test verification on changed git files in a warm Docker sandbox or locally. Returns a token-lean JSON report of failures only.",
+			"description": "Run fast, diff-aware lint, typecheck, and test verification on changed git files in a warm Docker sandbox or locally. Returns a token-lean JSON report. Optionally audit against a full suite to report missed failures; status remains that of the diff-scoped run.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -533,6 +553,11 @@ func toolDefinitions() []map[string]any {
 					"compact": map[string]any{
 						"type":        "boolean",
 						"description": "Omit skipped checks from the checks array while preserving summary.skipped (default: true).",
+					},
+					"audit": map[string]any{
+						"type":        "boolean",
+						"default":     false,
+						"description": "Also run the full suite without memoization and report checks the diff-scoped run missed.",
 					},
 				},
 			},

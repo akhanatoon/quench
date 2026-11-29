@@ -13,9 +13,9 @@ func TestBuildWaves_MultiWaveAndParallelSiblings(t *testing.T) {
 	checks := []config.CheckConfig{
 		{Name: "deploy", DependsOn: []string{"test", "build"}}, // idx 0 -> wave 2
 		{Name: "test", DependsOn: []string{"lint"}},            // idx 1 -> wave 1
-		{Name: "lint"},                                         // idx 2 -> wave 0
-		{Name: "build", DependsOn: []string{"lint", "vet"}},    // idx 3 -> wave 1
-		{Name: "vet"},                                          // idx 4 -> wave 0
+		{Name: "lint"}, // idx 2 -> wave 0
+		{Name: "build", DependsOn: []string{"lint", "vet"}}, // idx 3 -> wave 1
+		{Name: "vet"}, // idx 4 -> wave 0
 	}
 
 	waves, err := BuildWaves(checks)

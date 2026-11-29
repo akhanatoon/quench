@@ -5,6 +5,10 @@ import "github.com/akhanatoon/quench/internal/parser"
 type Failure = parser.Failure
 
 const (
+	ScopeTargeted = "targeted"
+	ScopeFull     = "full"
+	ScopeSkipped  = "skipped"
+
 	StatusPassed             = "passed"
 	StatusPassedWithFiltered = "passed_with_filtered"
 	StatusFailed             = "failed"
@@ -14,6 +18,8 @@ const (
 type CheckResult struct {
 	Name           string    `json:"name"`
 	Status         string    `json:"status"`
+	Scope          string    `json:"scope,omitempty"`
+	ScopeReason    string    `json:"scope_reason,omitempty"`
 	Fixed          bool      `json:"fixed,omitempty"`
 	WorkingDir     string    `json:"working_dir,omitempty"`
 	DurationMs     int64     `json:"duration_ms"`
@@ -38,6 +44,7 @@ type OutputStats struct {
 }
 
 type RunReport struct {
+	Audit              *AuditReport  `json:"audit,omitempty"`
 	Status             string        `json:"status"`
 	Mode               string        `json:"mode"`
 	Cached             bool          `json:"cached,omitempty"`

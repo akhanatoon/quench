@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akhanatoon/quench/internal/config"
 	"github.com/akhanatoon/quench/internal/runner"
@@ -360,4 +361,99 @@ func TestRunCompactOmitsSkippedChecks(t *testing.T) {
 	if repCompactCached.Summary.Skipped != 1 || len(repCompactCached.Checks) != 1 {
 		t.Fatalf("expected cached compact report to omit skipped checks and preserve Summary.Skipped, got: %+v", repCompactCached)
 	}
+}
+
+func TestCheckScopes(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/test\n\ngo 1.21\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gitInitCommit(t, repo)
+	touchModify(t, filepath.Join(repo, "main.go"))
+	touchModify(t, filepath.Join(repo, "go.mod"))
+	cfg := &config.Config{Stack: config.StackGeneric, Checks: []config.CheckConfig{
+		{Name: "target", Command: "go version", Scope: config.ScopeChangedFiles, Extensions: []string{".go"}},
+		{Name: "full", Command: "go version", Stack: config.StackGo, Scope: config.ScopeProject, Extensions: []string{".go"}},
+		{Name: "skip", Command: "go version", Scope: config.ScopeChangedFiles, Extensions: []string{".py"}},
+	}}
+	opts := runner.Options{ProjectDir: repo, NoCache: true}
+	rep, err := runner.Run(context.Background(), cfg, sandbox.NewLocal(repo, cfg.Stack), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{runner.ScopeTargeted, runner.ScopeFull, runner.ScopeSkipped} {
+		if rep.Checks[i].Scope != want {
+			t.Errorf("%s scope = %q, want %q", rep.Checks[i].Name, rep.Checks[i].Scope, want)
+		}
+	}
+	if rep.Checks[2].ScopeReason == "" {
+		t.Error("skipped scope has no reason")
+	}
+	opts.OnlyChecks = []string{"target"}
+	rep, err = runner.Run(context.Background(), cfg, sandbox.NewLocal(repo, cfg.Stack), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Checks) != 3 || rep.Checks[1].Scope != runner.ScopeSkipped || rep.Checks[1].ScopeReason != "excluded by --only" {
+		t.Fatalf("unexpected --only report: %+v", rep.Checks)
+	}
+	if rep.Checks[0].Scope != runner.ScopeTargeted {
+		t.Fatalf("targeted scope: %+v", rep.Checks[0])
+	}
+}
+
+func TestForceFullRunsCleanTreeAndBypassesControls(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, "pkg"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "pkg", "x.go"), []byte("package pkg\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gitInitCommit(t, repo)
+	cfg := &config.Config{Stack: config.StackGo, Checks: []config.CheckConfig{
+		{Name: "first", Command: "go test {{packages}}", Scope: config.ScopeChangedPackages, WorkingDir: "pkg"},
+		{Name: "second", Command: "go test {{packages}}", Scope: config.ScopeChangedPackages, WorkingDir: "pkg", DependsOn: []string{"first"}},
+	}}
+	sb := &auditSandbox{Sandbox: sandbox.NewLocal(repo, cfg.Stack)}
+	opts := runner.Options{ProjectDir: repo, ForceFull: true, FailFast: true, ChangedLinesOnly: true}
+	for i := 0; i < 2; i++ {
+		rep, err := runner.Run(context.Background(), cfg, sb, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.Cached || len(rep.Checks) != 2 || rep.Checks[0].Status != runner.StatusFailed || rep.Checks[1].Status != runner.StatusPassed {
+			t.Fatalf("forced report: %+v", rep)
+		}
+		for _, ch := range rep.Checks {
+			if ch.Scope != runner.ScopeFull || ch.ScopeReason != "audit: forced full suite" || ch.WorkingDir != "pkg" {
+				t.Fatalf("forced scope: %+v", ch)
+			}
+		}
+	}
+	if len(sb.calls) != 4 {
+		t.Fatalf("expected four executions, got %v", sb.calls)
+	}
+	for _, call := range sb.calls {
+		if !strings.Contains(call, "./...") || strings.Contains(call, "{{") {
+			t.Fatalf("bad expanded command: %s", call)
+		}
+	}
+}
+
+type auditSandbox struct {
+	sandbox.Sandbox
+	calls []string
+}
+
+func (s *auditSandbox) EnsureWarm(context.Context) error { return nil }
+func (s *auditSandbox) Exec(_ context.Context, dir, command string, _ time.Duration) (sandbox.ExecResult, error) {
+	s.calls = append(s.calls, dir+":"+command)
+	if len(s.calls)%2 == 1 {
+		return sandbox.ExecResult{ExitCode: 1, Combined: "failure"}, nil
+	}
+	return sandbox.ExecResult{}, nil
 }
