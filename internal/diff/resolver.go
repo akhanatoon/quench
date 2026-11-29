@@ -84,6 +84,17 @@ func nodeRootCriticalFile(f string) bool {
 	return false
 }
 
+// nodeTSConfigFile matches tsconfig*.json and jsconfig*.json at any depth.
+func nodeTSConfigFile(f string) bool {
+	base := path.Base(f)
+	for _, pattern := range []string{"tsconfig*.json", "jsconfig*.json"} {
+		if matched, _ := path.Match(pattern, base); matched {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckCriticalTrigger reports whether any changed file forces a full-suite verification run.
 func CheckCriticalTrigger(stack config.StackType, changedFiles []string) (bool, string) {
 	return checkCriticalTrigger(stack, changedFiles, true)
@@ -182,6 +193,24 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 					FullSuite:       true,
 					FullSuiteReason: "critical file deleted: " + f,
 					MatchedFiles:    filterByExtensions(scopedFiles, check.Extensions),
+				}
+			}
+		}
+		if effectiveStack == config.StackNode {
+			for _, entry := range []struct {
+				files []string
+				verb  string
+			}{{scopedFiles, "modified"}, {scopedDeleted, "deleted"}} {
+				for _, f := range entry.files {
+					if nodeTSConfigFile(f) {
+						return ResolvedCheck{
+							Command:         expandFullSuiteCommand(workDir, check.Command),
+							WorkingDir:      check.WorkingDir,
+							FullSuite:       true,
+							FullSuiteReason: "critical file " + entry.verb + ": " + f,
+							MatchedFiles:    filterByExtensions(scopedFiles, check.Extensions),
+						}
+					}
 				}
 			}
 		}
