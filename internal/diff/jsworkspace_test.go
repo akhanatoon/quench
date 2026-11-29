@@ -191,6 +191,7 @@ func TestNodeWorkspaceLegacyKindAndExplicitKind(t *testing.T) {
 	if res.Skip || slices.Contains(res.MatchedFiles, "src/page.test.ts") {
 		t.Fatalf("explicit lint overrides name: %+v", res)
 	}
+	check.SkipOnDependencyChange = true
 	res = Resolve(root, config.StackNode, check, []string{"packages/utils/src/index.ts"})
 	if !res.Skip || res.SkipReason != "only workspace dependencies changed" {
 		t.Fatalf("dependency-only lint: %+v", res)
@@ -221,7 +222,7 @@ func TestNodeWorkspaceFallbackDeletedAndMixedChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	res = Resolve(root, config.StackNode, check, []string{"packages/utils/src/index.ts"})
-	if res.Skip || !res.FullSuite || res.FullSuiteReason != "workspace dependency changed: @fx/utils (no direct importers found)" {
+	if res.Skip || !res.FullSuite || res.FullSuiteReason != "workspace dependency changed: @fx/utils (no test importers found)" {
 		t.Fatalf("no importer fallback: %+v", res)
 	}
 	for _, tc := range []struct{ kind, scope string }{

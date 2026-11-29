@@ -20,11 +20,18 @@ func DiscoverJSWorkspaceDirs(root string) []string {
 // DiscoverJSWorkspaceDirsWithWatchDirs also returns directories whose changes may affect discovery.
 func DiscoverJSWorkspaceDirsWithWatchDirs(root string) (dirs, watchDirs []string) {
 	var patterns []string
+	rootPackage := false
 	if data, err := os.ReadFile(filepath.Join(root, "package.json")); err == nil {
 		var pkg struct {
-			Workspaces json.RawMessage `json:"workspaces"`
+			Workspaces           json.RawMessage            `json:"workspaces"`
+			Name                 string                     `json:"name"`
+			Dependencies         map[string]json.RawMessage `json:"dependencies"`
+			DevDependencies      map[string]json.RawMessage `json:"devDependencies"`
+			PeerDependencies     map[string]json.RawMessage `json:"peerDependencies"`
+			OptionalDependencies map[string]json.RawMessage `json:"optionalDependencies"`
 		}
 		if json.Unmarshal(data, &pkg) == nil {
+			rootPackage = pkg.Name != "" || len(pkg.Dependencies)+len(pkg.DevDependencies)+len(pkg.PeerDependencies)+len(pkg.OptionalDependencies) > 0
 			if json.Unmarshal(pkg.Workspaces, &patterns) != nil {
 				var ws struct {
 					Packages []string `json:"packages"`
@@ -86,6 +93,9 @@ func DiscoverJSWorkspaceDirsWithWatchDirs(root string) (dirs, watchDirs []string
 	}
 	if len(includes) == 0 {
 		return nil, []string{absoluteRoot}
+	}
+	if rootPackage {
+		dirs = append(dirs, "")
 	}
 	_ = filepath.WalkDir(absoluteRoot, func(p string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil || d == nil || !d.IsDir() {

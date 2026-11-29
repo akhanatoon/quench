@@ -65,7 +65,7 @@ func buildJSWorkspace(root string, dirs []string) *jsWorkspace {
 				continue
 			}
 			base := path.Clean(path.Join(p.Dir, c))
-			if base != p.Dir && !strings.HasPrefix(base, p.Dir+"/") {
+			if !p.contains(base) {
 				continue
 			}
 			if p.Entry = resolveJSBasePath(root, base); p.Entry != "" {
@@ -118,18 +118,42 @@ func (p *jsPackage) key() string {
 	return p.Name
 }
 
+func (p *jsPackage) label() string {
+	if p.Name != "" {
+		return p.Name
+	}
+	return path.Clean(p.Dir)
+}
+
+func (p *jsPackage) contains(file string) bool {
+	if file == ".." || strings.HasPrefix(file, "../") || path.IsAbs(file) || filepath.IsAbs(filepath.FromSlash(file)) {
+		return false
+	}
+	return p.Dir == "" || file == p.Dir || strings.HasPrefix(file, p.Dir+"/")
+}
+
 func (w *jsWorkspace) packageOf(file string) *jsPackage {
 	if w == nil {
 		return nil
 	}
 	file = normalizeRepoRel(file)
 	var best *jsPackage
-	for dir, p := range w.byDir {
-		if (file == dir || strings.HasPrefix(file, dir+"/")) && (best == nil || len(dir) > len(best.Dir)) {
+	for _, p := range w.byDir {
+		if (best == nil || len(p.Dir) > len(best.Dir)) && p.contains(file) {
 			best = p
 		}
 	}
 	return best
+}
+
+func (w *jsWorkspace) filesOwnedBy(files []string, pkg *jsPackage) []string {
+	var owned []string
+	for _, file := range files {
+		if w.packageOf(file) == pkg {
+			owned = append(owned, file)
+		}
+	}
+	return owned
 }
 
 func (w *jsWorkspace) transitiveDependents(names []string) map[string]bool {
@@ -189,7 +213,7 @@ func jsCheckTargets(repoRoot, workDir string, ws *jsWorkspace, check config.Chec
 	}
 	if ws != nil {
 		seeds := append(append([]string(nil), changedRepoRel...), deletedRepoRel...)
-		return filterByExtensions(ExpandJSReverseImportersWS(repoRoot, check.WorkingDir, ws, seeds), check.Extensions)
+		return filterByExtensions(scanJSReverseImporters(repoRoot, check.WorkingDir, ws, seeds, false).files, check.Extensions)
 	}
 	return filterByExtensions(ExpandJSReverseImporters(workDir, matched), check.Extensions)
 }
@@ -210,7 +234,16 @@ func resolvedJSTargets(check config.CheckConfig, targets []string) ResolvedCheck
 	return res
 }
 
-// resolveJSWorkspaceDependency handles checks with no matching local source changes.
+func jsFullSuite(check config.CheckConfig, workDir, reason string) ResolvedCheck {
+	return ResolvedCheck{
+		Command:         expandFullSuiteCommand(workDir, check.Command),
+		WorkingDir:      check.WorkingDir,
+		FullSuite:       true,
+		FullSuiteReason: reason,
+	}
+}
+
+// resolveJSWorkspaceDependency handles workspace changes outside the check's package.
 func resolveJSWorkspaceDependency(repoRoot, workDir string, ws *jsWorkspace, check config.CheckConfig, changed, deleted []string) (ResolvedCheck, bool) {
 	owner := ws.packageOf(check.WorkingDir)
 	if owner == nil {
@@ -224,40 +257,54 @@ func resolveJSWorkspaceDependency(repoRoot, workDir string, ws *jsWorkspace, che
 			}
 		}
 	}
-	var dependencies []string
+	var dependency string
 	for name := range changedNames {
-		if ws.transitiveDependents([]string{name})[owner.key()] {
-			dependencies = append(dependencies, name)
+		if (dependency == "" || name < dependency) && ws.transitiveDependents([]string{name})[owner.key()] {
+			dependency = name
 		}
 	}
-	if len(dependencies) == 0 {
+	related := isJSRelatedCommand(check.Command)
+	narrowTests := isJSTestCheck(check) && check.Scope != config.ScopeProject && check.Scope != config.ScopeChangedPackages
+	if len(changedNames) == 0 {
 		return ResolvedCheck{}, false
 	}
-	sort.Strings(dependencies)
-	res := ResolvedCheck{WorkingDir: check.WorkingDir}
-	reason := "workspace dependency changed: " + dependencies[0]
-	if isJSRelatedCommand(check.Command) {
-		res.FullSuite = true
-		res.FullSuiteReason = reason + " (related-tests command)"
-		res.Command = expandFullSuiteCommand(workDir, check.Command)
-		return res, true
-	}
-	if check.Kind == config.KindLint {
-		res.Skip = true
-		res.SkipReason = "only workspace dependencies changed"
-		return res, true
-	}
-	if check.Kind != config.KindTypecheck && check.Kind != config.KindBuild &&
-		check.Scope != config.ScopeProject && check.Scope != config.ScopeChangedPackages && isJSTestCheck(check) {
+	var importers jsReverseImporters
+	if dependency == "" || (narrowTests && !related) {
 		allChanged := append(append([]string(nil), changed...), deleted...)
-		targets := filterByExtensions(ExpandJSReverseImportersWS(repoRoot, check.WorkingDir, ws, allChanged), check.Extensions)
-		if len(targets) > 0 {
-			return resolvedJSTargets(check, targets), true
-		}
-		reason += " (no direct importers found)"
+		importers = scanJSReverseImporters(repoRoot, check.WorkingDir, ws, allChanged, dependency == "")
 	}
-	res.FullSuite = true
-	res.FullSuiteReason = reason
-	res.Command = expandFullSuiteCommand(workDir, check.Command)
-	return res, true
+	if dependency == "" {
+		dependency = importers.aliasDependency
+		if dependency == "" {
+			return ResolvedCheck{}, false
+		}
+	}
+	reason := "workspace dependency changed: " + dependency
+	if related {
+		return jsFullSuite(check, workDir, reason+" (related-tests command)"), true
+	}
+	if check.Kind == config.KindLint && check.SkipOnDependencyChange {
+		return ResolvedCheck{WorkingDir: check.WorkingDir, Skip: true, SkipReason: "only workspace dependencies changed"}, true
+	}
+	if narrowTests {
+		// The reverse graph already follows non-test importers, including test
+		// configuration and setup files, transitively to any importing tests.
+		targets := filterByExtensions(importers.files, check.Extensions)
+		tests := targets[:0]
+		for _, target := range targets {
+			if IsTestFile(target) {
+				tests = append(tests, target)
+			}
+		}
+		switch {
+		case len(tests) == 0:
+			reason += " (no test importers found)"
+		case importers.affectedSetup:
+			// A runner can load setup files for tests without an explicit import.
+			reason += " (test setup/config importer)"
+		default:
+			return resolvedJSTargets(check, tests), true
+		}
+	}
+	return jsFullSuite(check, workDir, reason), true
 }

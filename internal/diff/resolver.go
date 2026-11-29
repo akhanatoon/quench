@@ -148,10 +148,12 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 		effectiveStack = check.Stack
 	}
 	var workspace *jsWorkspace
+	var external jsExternalChanges
 	if effectiveStack == config.StackNode {
 		workspace = loadJSWorkspace(repoDir)
 		allChanged := append(append([]string(nil), changedFiles...), deletedFiles...)
-		changedFiles = append(append([]string(nil), changedFiles...), jsExternalImporterSeeds(repoDir, workspace, allChanged)...)
+		external = analyzeJSExternalChanges(repoDir, workspace, allChanged)
+		changedFiles = append(append([]string(nil), changedFiles...), external.seeds...)
 	}
 	if effectiveStack == config.StackNode {
 		for _, entry := range []struct {
@@ -215,15 +217,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 				}
 			}
 		}
-		if effectiveStack == config.StackNode && isJSRelatedCommand(check.Command) {
-			if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
-				return resolved
-			}
-		}
-		if len(scopedFiles) == 0 && len(scopedDeleted) == 0 {
-			if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
-				return resolved
-			}
+		if effectiveStack != config.StackNode && len(scopedFiles) == 0 && len(scopedDeleted) == 0 {
 			return ResolvedCheck{
 				WorkingDir: check.WorkingDir,
 				Skip:       true,
@@ -259,6 +253,35 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			MatchedFiles:    matched,
 		}
 	}
+	if effectiveStack == config.StackNode {
+		if reason := external.sharedFileReason(workspace, check.WorkingDir); reason != "" {
+			return jsFullSuite(check, workDir, reason)
+		}
+		related := isJSRelatedCommand(check.Command)
+		noLocalChanges := len(matched) == 0 && len(matchedDeleted) == 0
+		if check.WorkingDir == "" {
+			// Root-owned changes are local; changes owned by nested workspace
+			// packages are dependencies of the root package.
+			rootOwner := workspace.packageOf("")
+			noLocalChanges = rootOwner != nil && len(workspace.filesOwnedBy(matched, rootOwner)) == 0 && len(workspace.filesOwnedBy(matchedDeleted, rootOwner)) == 0
+		}
+		if related || noLocalChanges || (check.Kind == config.KindLint && !check.SkipOnDependencyChange) {
+			if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
+				return resolved
+			}
+		}
+		if related {
+			owner := workspace.packageOf(check.WorkingDir)
+			for _, seed := range external.seeds {
+				if owner != nil && workspace.packageOf(seed) == owner {
+					return jsFullSuite(check, workDir, "workspace dependency changed: "+owner.label()+" (related-tests command)")
+				}
+			}
+		}
+		if check.WorkingDir != "" && len(scopedFiles) == 0 && len(scopedDeleted) == 0 {
+			return ResolvedCheck{WorkingDir: check.WorkingDir, Skip: true, SkipReason: "no changed files under " + check.WorkingDir}
+		}
+	}
 
 	var deletedConftests []string
 	if effectiveStack == config.StackPython {
@@ -292,9 +315,6 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 	}
 
 	if len(matched) == 0 && len(matchedDeleted) == 0 && len(deletedConftests) == 0 {
-		if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
-			return resolved
-		}
 		return ResolvedCheck{
 			WorkingDir: check.WorkingDir,
 			Skip:       true,

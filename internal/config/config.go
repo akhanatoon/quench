@@ -123,6 +123,8 @@ type CheckConfig struct {
 	Env        map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
 	Extensions []string          `yaml:"extensions,omitempty" json:"extensions,omitempty"`
 	DependsOn  []string          `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
+	// SkipOnDependencyChange opts lint checks out of workspace dependency-only changes.
+	SkipOnDependencyChange bool `yaml:"skip_on_dependency_change,omitempty" json:"skip_on_dependency_change,omitempty"`
 	// Retries re-runs a failing test check up to N times (0-3) to detect flaky tests.
 	Retries int `yaml:"retries,omitempty" json:"retries,omitempty"`
 }

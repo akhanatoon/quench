@@ -103,6 +103,7 @@ checks:
     command: "npx eslint {{files}}"
     scope: changed_files
     extensions: [".ts", ".tsx", ".js", ".jsx"]
+    skip_on_dependency_change: false # lint only; true skips dependency-only changes
   - name: test
     command: "npx vitest related --run {{files}}"
     scope: changed_files
@@ -295,8 +296,9 @@ Node checks discover packages from root `package.json` workspaces (array or
 `packages` object) and `pnpm-workspace.yaml`. Patterns support path segment globs
 (`*`, `?`, and character classes), `**` for any number of segments, one
 non-nested brace expansion such as `{apps,packages}`, and `!` exclusions.
-Only directories with `package.json` are
-workspace packages; recursive discovery skips dot directories and `node_modules`.
+Workspace packages require a `package.json`. The root joins the workspace graph
+when its manifest declares a name or dependencies. Recursive discovery skips dot
+directories and `node_modules`.
 
 Checks accept optional `kind: test | lint | typecheck | build`. Detected checks set
 this field. For existing configurations without `kind`, names containing `test`
@@ -304,13 +306,14 @@ retain test import expansion. Relative tsconfig `extends` chains and arrays are
 followed to depth five, with child compiler options overriding inherited values.
 
 A workspace dependency change reaches its transitive dependents. Test checks with
-`changed_files` or `mapped_tests` scope target bare-package importers and their
-local reverse importers; no importers falls back to a full suite. For dependency-only
-changes, an explicit `kind: lint` skips even with project/package scope. This can
-miss lint failures from type-aware rules or import resolution affected by a
-dependency. To run such a check on dependency changes, use `kind: typecheck`, or
-leave `kind` empty and set `scope: project`. Build, typecheck, and other
-project/package scope checks run fully. Root package manifests, lockfiles,
+`changed_files` or `mapped_tests` scope can select test files through package
+imports, path aliases, and local reverse imports. They run the full suite when
+they find no test targets or a dependency reaches a test setup or config file.
+Related-tests commands run the full suite for workspace
+dependency changes. `kind: lint` runs the full suite for workspace dependency
+changes by default. Set `skip_on_dependency_change: true` on a lint check to skip
+dependency-only changes. Build, typecheck, and other project/package scope checks
+run fully. Root package manifests, lockfiles,
 `pnpm-workspace.yaml`, and root Node tool configuration force full runs.
 
 ### Local environment prefixes and audit environment failures
