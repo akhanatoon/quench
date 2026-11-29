@@ -243,48 +243,13 @@ func toGoPkgPath(relSlash string) string {
 	return "./" + relSlash
 }
 
-// FindPythonReverseTests scans test files under repoDir for imports referencing changed Python modules.
+// FindPythonReverseTests returns transitive Python test importers of changed files.
 func FindPythonReverseTests(repoDir string, changedPyFiles []string) []string {
-	var stems []string
-	for _, f := range changedPyFiles {
-		base := path.Base(f)
-		if isPythonTestFile(base) || base == "__init__.py" {
-			continue
-		}
-		stem := strings.TrimSuffix(base, path.Ext(base))
-		if len(stem) >= 3 {
-			stems = append(stems, stem)
+	var tests []string
+	for _, f := range ExpandPythonReverseImporters(repoDir, changedPyFiles) {
+		if isPythonTestFile(path.Base(f)) {
+			tests = append(tests, f)
 		}
 	}
-	if len(stems) == 0 {
-		return nil
-	}
-
-	var matched []string
-	testsRoot := filepath.Join(repoDir, "tests")
-	if info, err := os.Stat(testsRoot); err != nil || !info.IsDir() {
-		return nil
-	}
-
-	_ = filepath.WalkDir(testsRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !isPythonTestFile(d.Name()) {
-			return nil
-		}
-		data, readErr := os.ReadFile(p)
-		if readErr != nil {
-			return nil
-		}
-		text := string(data)
-		for _, stem := range stems {
-			if strings.Contains(text, "import "+stem) || strings.Contains(text, "."+stem+" ") || strings.Contains(text, "from "+stem+" ") {
-				if rel, rErr := filepath.Rel(repoDir, p); rErr == nil {
-					matched = append(matched, filepath.ToSlash(rel))
-				}
-				break
-			}
-		}
-		return nil
-	})
-	sort.Strings(matched)
-	return matched
+	return tests
 }
