@@ -40,8 +40,26 @@ func Parse(parserName string, command string, projectDir string, output string) 
 		raw = parseVitestOrJest(cleanOut)
 	case "ruff":
 		raw = parseRuff(cleanOut)
-	case "mypy", "pyright":
+	case "mypy":
 		raw = parseMypy(cleanOut)
+	case "pyright", "basedpyright":
+		raw = parsePyright(cleanOut, projectDir)
+	case "biome":
+		raw = parseBiome(cleanOut, projectDir)
+	case "oxlint":
+		raw = parseOxlint(cleanOut, projectDir)
+	case "nextest":
+		raw = parseNextest(cleanOut)
+	case "node-test":
+		raw = parseNodeTest(cleanOut)
+	case "bun-test":
+		raw = parseBunTest(cleanOut)
+	case "junit-xml", "junit":
+		scanDir := ""
+		if kindFromCommand(command) == "junit-xml" {
+			scanDir = projectDir
+		}
+		raw = parseJUnit(cleanOut, scanDir)
 	case "pytest":
 		raw = parsePytest(cleanOut)
 	case "rust-cargo", "cargo-check", "clippy":
@@ -64,35 +82,7 @@ func resolveParserKind(explicit string, command string) string {
 	if explicit != "" && explicit != "auto" {
 		return explicit
 	}
-	cmd := strings.ToLower(command)
-	switch {
-	case strings.Contains(cmd, "go test"):
-		return "go-test"
-	case strings.Contains(cmd, "golangci-lint"):
-		return "golangci-lint"
-	case strings.Contains(cmd, "go vet"):
-		return "go-vet"
-	case strings.Contains(cmd, "tsc"):
-		return "tsc"
-	case strings.Contains(cmd, "eslint"):
-		return "eslint"
-	case strings.Contains(cmd, "vitest"):
-		return "vitest"
-	case strings.Contains(cmd, "jest"):
-		return "jest"
-	case strings.Contains(cmd, "ruff"):
-		return "ruff"
-	case strings.Contains(cmd, "mypy") || strings.Contains(cmd, "pyright"):
-		return "mypy"
-	case strings.Contains(cmd, "pytest"):
-		return "pytest"
-	case strings.Contains(cmd, "cargo test"):
-		return "rust-test"
-	case strings.Contains(cmd, "cargo check") || strings.Contains(cmd, "cargo clippy"):
-		return "rust-cargo"
-	default:
-		return "generic"
-	}
+	return kindFromCommand(command)
 }
 
 func StripANSI(s string) string {

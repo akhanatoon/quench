@@ -1,0 +1,10 @@
+TAP version 13
+# Subtest: adds
+ok 1 - adds
+  ---
+  duration_ms: 0.5
+  ...
+1..1
+# tests 1
+# pass 1
+# fail 0

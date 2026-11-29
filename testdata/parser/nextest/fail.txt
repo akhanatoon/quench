@@ -1,0 +1,36 @@
+   Compiling mycrate v0.1.0 (/workspace)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.42s
+    Starting 3 tests across 1 binary
+        PASS [   0.003s] mycrate tests::adds
+        FAIL [   0.004s] mycrate tests::subtracts
+
+--- STDOUT:              mycrate tests::subtracts ---
+
+running 1 test
+test tests::subtracts ... FAILED
+
+failures:
+
+failures:
+    tests::subtracts
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+--- STDERR:              mycrate tests::subtracts ---
+thread 'tests::subtracts' panicked at src/lib.rs:12:9:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+   Canceling due to test failure: 1 test still running
+        FAIL [   0.005s] mycrate parser::tests::rejects_empty
+
+--- STDERR:              mycrate parser::tests::rejects_empty ---
+thread 'parser::tests::rejects_empty' panicked at src/parser.rs:40:5:
+called `Result::unwrap()` on an `Err` value: Empty
+------------
+     Summary [   0.010s] 3 tests run: 1 passed, 2 failed, 0 skipped
+        FAIL [   0.004s] mycrate tests::subtracts
+        FAIL [   0.005s] mycrate parser::tests::rejects_empty
+error: test run failed

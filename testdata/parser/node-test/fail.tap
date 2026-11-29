@@ -1,0 +1,47 @@
+TAP version 13
+# Subtest: math
+    # Subtest: adds
+    ok 1 - adds
+      ---
+      duration_ms: 0.61
+      ...
+    # Subtest: subtracts
+    not ok 2 - subtracts
+      ---
+      duration_ms: 1.2
+      location: 'file:///workspace/test/math.test.js:10:3'
+      failureType: 'testCodeFailure'
+      error: |-
+        Expected values to be strictly equal:
+        
+        1 !== 2
+        
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: 2
+      actual: 1
+      operator: 'strictEqual'
+      ...
+    1..2
+not ok 1 - math
+  ---
+  duration_ms: 3.4
+  type: 'suite'
+  location: 'file:///workspace/test/math.test.js:5:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+# Subtest: parses empty input
+not ok 2 - parses empty input
+  ---
+  duration_ms: 0.5
+  location: 'file:///workspace/test/parse.test.js:3:1'
+  failureType: 'testCodeFailure'
+  error: 'Missing expected exception.'
+  code: 'ERR_ASSERTION'
+  ...
+1..2
+# tests 3
+# pass 1
+# fail 2
