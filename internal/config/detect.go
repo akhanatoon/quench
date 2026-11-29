@@ -15,6 +15,7 @@ var (
 	nodeMajorRe     = regexp.MustCompile(`(\d{2})`)
 	pythonVersionRe = regexp.MustCompile(`(3\.\d{1,2})`)
 	rustVersionRe   = regexp.MustCompile(`(?m)^rust-version\s*=\s*"(1\.\d+)`)
+	rustWorkspaceRe = regexp.MustCompile(`(?m)^[\t ]*\[[\t ]*workspace[\t ]*\][\t ]*(?:#[^\r\n]*)?\r?$`)
 )
 
 // WorkspaceInfo describes a detected stack rooted at RelDir ("" for repository root).
@@ -222,9 +223,15 @@ func detectGo(projectDir string) *Config {
 
 func detectRust(projectDir string) *Config {
 	ver := "1.85"
+	scope := ScopeProject
+	crateArgs := ""
 	if data, err := os.ReadFile(filepath.Join(projectDir, "Cargo.toml")); err == nil {
 		if m := rustVersionRe.FindSubmatch(data); len(m) == 2 {
 			ver = string(m[1])
+		}
+		if rustWorkspaceRe.Match(data) {
+			scope = ScopeChangedCrates
+			crateArgs = " {{crates}}"
 		}
 	}
 	syncDeps := true
@@ -245,8 +252,8 @@ func detectRust(projectDir string) *Config {
 		Checks: []CheckConfig{
 			{
 				Name:       "check",
-				Command:    "cargo check --message-format=json",
-				Scope:      ScopeProject,
+				Command:    "cargo check --message-format=json" + crateArgs,
+				Scope:      scope,
 				Stack:      StackRust,
 				Parser:     "rust-cargo",
 				Timeout:    "120s",
@@ -254,8 +261,8 @@ func detectRust(projectDir string) *Config {
 			},
 			{
 				Name:       "test",
-				Command:    "cargo test --no-fail-fast",
-				Scope:      ScopeProject,
+				Command:    "cargo test --no-fail-fast" + crateArgs,
+				Scope:      scope,
 				Stack:      StackRust,
 				Parser:     "rust-test",
 				Timeout:    "180s",

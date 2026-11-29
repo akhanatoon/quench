@@ -32,6 +32,7 @@ const (
 	ScopeProject         = "project"
 	ScopeChangedFiles    = "changed_files"
 	ScopeChangedPackages = "changed_packages"
+	ScopeChangedCrates   = "changed_crates"
 	ScopeMappedTests     = "mapped_tests"
 )
 
@@ -325,7 +326,7 @@ func Validate(cfg *Config) error {
 		return errors.New("at least one check must be defined")
 	}
 
-	validScopes := []string{ScopeProject, ScopeChangedFiles, ScopeChangedPackages, ScopeMappedTests}
+	validScopes := []string{ScopeProject, ScopeChangedFiles, ScopeChangedPackages, ScopeChangedCrates, ScopeMappedTests}
 	seen := make(map[string]bool, len(cfg.Checks))
 	for _, ch := range cfg.Checks {
 		if ch.Name == "" {

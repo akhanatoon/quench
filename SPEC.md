@@ -96,7 +96,7 @@ sandbox:
 checks:
   - name: typecheck
     command: "npx tsc --noEmit"
-    scope: project # project | changed_files | changed_packages | mapped_tests
+    scope: project # project | changed_files | changed_packages | changed_crates | mapped_tests
     parser: tsc    # auto | go-test | go-vet | tsc | eslint | vitest | ruff | pytest | generic
     timeout: 30s
   - name: lint
@@ -115,6 +115,8 @@ checks:
 * **`--base <ref>` modu:** `git diff --name-only --diff-filter=ACMRTUXB <ref>...HEAD` ile çalışma ağacı değişiklikleri birleştirilir.
 * **Eşleştirme kuralları:**
   * **Go (`{{packages}}`):** Değişen `.go` dosyalarının dizinleri benzersiz Go paket yollarına (`./internal/diff`, kök için `.`) çevrilir.
+  * **go.work:** Çalışma dizinindeki `go.work` dosyasının `use` modülleri birlikte taranır; değişen paketi doğrudan veya dolaylı içe aktaran diğer modül paketleri de `./app/pkg` gibi göreli yollarla seçilir.
+  * **Rust workspaces (`{{crates}}`):** Kök `Cargo.toml` içinde `[workspace]` varsa `changed_crates` kapsamı, değişen veya silinen Rust dosyasının crate'ini ve ona bağımlı workspace üyelerini sıralı `-p 'name'` argümanlarına çevirir. Üyeler, `exclude` ve workspace içi bağımlılıklar manifestlerden metinsel olarak okunur; host üzerinde Cargo gerekmez. Kök manifest, lockfile, toolchain veya `.cargo/config(.toml)` değişiklikleri ve üyeler dışındaki Rust dosyaları tüm kapsamı çalıştırır; tek crate projeler `project` kapsamını korur.
   * **Node/TS (`{{files}}`):** Değişen kaynak dosyalar uzantı filtresinden geçirilerek doğrudan linter ve `vitest related --run` / `jest --findRelatedTests` komutuna aktarılır.
   * **Python (`{{tests}}`):** `foo/bar.py` değiştiyse `tests/test_bar.py`, `tests/foo/test_bar.py` veya aynı klasördeki `test_bar.py` varlığı kontrol edilerek eşleştirilir; doğrudan eşleşme yoksa en yakın test dizini veya `pytest` fallback'i devreye girer.
   * **Kritik dosya tetikleyici (`full_suite_triggered`):** `go.mod`, `go.sum`, `package.json`, `tsconfig.json`, `pyproject.toml`, `quench.yaml` değiştiyse kapsam otomatik olarak tüm projeye (`./...`, `.` vb.) genişletilir ve raporda `scope_reason` ile bildirilir.
