@@ -5,6 +5,17 @@ All notable changes to `quench` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-11-29
+
+### Added
+- **Audit mode (`quench run --audit`, MCP `verify_changes` `audit: true`)**: Runs a forced full-suite pass after the diff-scoped run and reports checks the scoped run missed as `false_negatives` (with line-independent failure fingerprints). Skips caused by a failed dependency or `--fail-fast` are not counted. The exit code stays that of the diff-scoped run.
+- **Per-check scope in reports**: Every check result carries `scope` (`targeted`, `full`, `skipped`) and `scope_reason` (e.g. `critical file modified: go.mod`).
+- **Richer local telemetry & `quench stats`**: History records per-check status, scope, duration, and failure fingerprints plus a hash of the changed-file set (never paths). `quench stats` reports audited runs, false negatives, scope counts, and full-suite trigger reasons.
+
+### Changed
+- **History rotation**: `history.jsonl` rotates to `history.1.jsonl` at 5 MiB; rotation is skipped (never losing the record) if another process holds the file.
+- **Memo cache key**: Bumped so cached reports without scope fields are not reused.
+
 ## [0.1.4] - 2026-11-29
 
 ### Added
@@ -65,6 +76,7 @@ Initial public alpha release of `quench` — a single-binary Go CLI and native `
   - Commands: `init`, `run`, `watch`, `warm`, `hook`, `bench`, `doctor`, and `mcp` (`install --client claude|codex|cursor|opencode`).
   - MCP tools (`verify_changes`, `sandbox_status`, `sandbox_reset`) confined to the startup workspace root by default (additional roots require explicit `--allow-dir` or `QUENCH_MCP_ALLOW_DIRS`).
 
+[0.1.5]: https://github.com/akhanatoon/quench/releases/tag/v0.1.5
 [0.1.4]: https://github.com/akhanatoon/quench/releases/tag/v0.1.4
 [0.1.3]: https://github.com/akhanatoon/quench/releases/tag/v0.1.3
 [0.1.2]: https://github.com/akhanatoon/quench/releases/tag/v0.1.2
