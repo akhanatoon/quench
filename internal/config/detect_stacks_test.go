@@ -346,3 +346,27 @@ func TestDetectConfigKeepsSingleStackAndDeduplicatesCachePaths(t *testing.T) {
 		t.Fatalf("cache paths = %v", cfg.Sandbox.CachePaths)
 	}
 }
+
+func TestDetectWorkspacesGoWorkWithoutRootModCoversEveryUseModule(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"go.work":           "go 1.23\nuse (\n\t./api\n\t./cmd/config\n\t./kustomize // c\n\t./kyaml\n)\n",
+		"api/go.mod":        "module example.com/api\n\ngo 1.23\n",
+		"cmd/config/go.mod": "module example.com/cmd/config\n\ngo 1.23\n",
+		"kustomize/go.mod":  "module example.com/kustomize\n\ngo 1.23\n",
+		"kyaml/go.mod":      "module example.com/kyaml\n\ngo 1.23\n",
+	})
+	cfg, err := DetectConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := map[string]bool{}
+	for _, c := range cfg.Checks {
+		have[c.WorkingDir+"|"+c.Name] = true
+	}
+	for _, dir := range []string{"api", "cmd/config", "kustomize", "kyaml"} {
+		if !have[dir+"|"+strings.ReplaceAll(dir, "/", "-")+"-test"] {
+			t.Errorf("missing test check for %s: %v", dir, have)
+		}
+	}
+}

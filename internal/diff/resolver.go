@@ -178,10 +178,16 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 	workDir := repoDir
 	scopedFiles := changedFiles
 	scopedDeleted := deletedFiles
+	var crossPkgs []string
+	var crossFull bool
+	var crossTrigger string
 	if check.WorkingDir != "" {
 		workDir = filepath.Join(repoDir, filepath.FromSlash(check.WorkingDir))
 		scopedFiles = filterToWorkingDir(changedFiles, check.WorkingDir)
 		scopedDeleted = filterToWorkingDir(deletedFiles, check.WorkingDir)
+		if effectiveStack == config.StackGo {
+			crossPkgs, crossFull, crossTrigger = goCrossModulePackages(repoDir, workDir, changedFiles, deletedFiles)
+		}
 		// Also check if root quench.yaml changed or was deleted
 		for _, f := range changedFiles {
 			if globalCriticalFiles[f] || (effectiveStack == config.StackNode && path.Dir(f) == "." && stackCriticalFiles[config.StackNode][f]) {
@@ -223,7 +229,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 				}
 			}
 		}
-		if effectiveStack != config.StackNode && len(scopedFiles) == 0 && len(scopedDeleted) == 0 {
+		if effectiveStack != config.StackNode && len(scopedFiles) == 0 && len(scopedDeleted) == 0 && len(crossPkgs) == 0 && !crossFull {
 			return ResolvedCheck{
 				WorkingDir: check.WorkingDir,
 				Skip:       true,
@@ -334,6 +340,10 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 		matchedDeleted = remaining
 	}
 
+	if len(matched) == 0 && len(matchedDeleted) == 0 && (len(crossPkgs) > 0 || crossFull) {
+		return resolveGoCrossModuleOnly(workDir, check, crossPkgs, crossFull, crossTrigger)
+	}
+
 	if len(matched) == 0 && len(matchedDeleted) == 0 && len(deletedConftests) == 0 {
 		return ResolvedCheck{
 			WorkingDir: check.WorkingDir,
@@ -387,6 +397,10 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 		allGoFiles = append(allGoFiles, matched...)
 		allGoFiles = append(allGoFiles, matchedDeleted...)
 		pkgs := resolveGoPackages(workDir, allGoFiles)
+		if crossFull {
+			return ResolvedCheck{Command: expandFullSuiteCommand(workDir, check.Command), WorkingDir: check.WorkingDir, FullSuite: true, FullSuiteReason: "go.work workspace unreadable; changed outside module: " + crossTrigger, MatchedFiles: matched}
+		}
+		pkgs = unionSorted(pkgs, crossPkgs)
 		if len(pkgs) == 0 {
 			if len(matchedDeleted) > 0 {
 				return ResolvedCheck{
