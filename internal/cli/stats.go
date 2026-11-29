@@ -64,7 +64,7 @@ func newStatsCmd() *cobra.Command {
 			fmt.Fprintf(out, "  Output volume: %s raw -> %s report (%.1f%% reduction, ~%d tokens saved)\n",
 				formatBytes(summary.TotalRawBytes), formatBytes(summary.TotalReportBytes), summary.ReductionPct, summary.EstTokensSaved)
 			fmt.Fprintf(out, "  Checks skipped:%d unrelated checks avoided\n", summary.TotalChecksSkipped)
-			fmt.Fprintf(out, "  Audits:        %d runs, %d false negative(s)\n", summary.AuditedRuns, summary.FalseNegatives)
+			fmt.Fprintf(out, "  Audits:        %d runs, %d false negative(s), %d environmental failure(s)\n", summary.AuditedRuns, summary.FalseNegatives, summary.EnvFailures)
 			fmt.Fprintf(out, "  Check scopes:  %d targeted, %d full, %d skipped\n", summary.ScopeCounts[runner.ScopeTargeted], summary.ScopeCounts[runner.ScopeFull], summary.ScopeCounts[runner.ScopeSkipped])
 			if summary.FlakyChecks > 0 {
 				fmt.Fprintf(out, "  Flaky checks:  %d flaky pass(es)\n", summary.FlakyChecks)

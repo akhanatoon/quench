@@ -23,6 +23,15 @@ var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
 // Parse dispatches raw command output to the right stack/tool parser and normalizes + caps failures.
 func Parse(parserName string, command string, projectDir string, output string) ([]Failure, int) {
+	failures, fallback, truncated := ParseWithFallback(parserName, command, projectDir, output)
+	if len(fallback) > 0 {
+		return fallback, 0
+	}
+	return failures, truncated
+}
+
+// ParseWithFallback returns recognized failures separately from a synthesized output summary.
+func ParseWithFallback(parserName string, command string, projectDir string, output string) (failures, fallback []Failure, truncated int) {
 	cleanOut := normalizeNewlines(StripANSI(output))
 	kind := resolveParserKind(parserName, command)
 
@@ -66,15 +75,17 @@ func Parse(parserName string, command string, projectDir string, output string) 
 		raw = parseRustCargo(cleanOut)
 	case "rust-test", "cargo-test":
 		raw = parseRustTest(cleanOut)
-	default:
-		raw = parseGeneric(cleanOut)
 	}
 
-	if len(raw) == 0 && strings.TrimSpace(cleanOut) != "" {
-		raw = parseGeneric(cleanOut)
+	if len(raw) == 0 {
+		raw, fallback = parseGeneric(cleanOut)
+		if len(fallback) > 0 {
+			fallback, _ = FinalizeFailures(fallback, projectDir)
+		}
 	}
 
-	return FinalizeFailures(raw, projectDir)
+	failures, truncated = FinalizeFailures(raw, projectDir)
+	return failures, fallback, truncated
 }
 
 // ResolveKind returns the parser kind Parse would use for an explicit parser name and command.

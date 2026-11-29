@@ -344,8 +344,8 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 					if plan.resolved.WorkingDir != "" {
 						parseRoot = filepath.Join(absDir, filepath.FromSlash(plan.resolved.WorkingDir))
 					}
-					parseFailures := func(combined string) ([]Failure, int) {
-						failures, truncated := parser.Parse(plan.cfg.Parser, plan.resolved.Command, parseRoot, combined)
+					parseFailures := func(combined string) (failures, fallback []Failure, truncated int) {
+						failures, fallback, truncated = parser.ParseWithFallback(plan.cfg.Parser, plan.resolved.Command, parseRoot, combined)
 						// Prefix Failure.File with WorkingDir so agents always get repo-root-relative paths
 						if plan.resolved.WorkingDir != "" {
 							prefix := strings.TrimSuffix(plan.resolved.WorkingDir, "/") + "/"
@@ -355,7 +355,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 								}
 							}
 						}
-						return failures, truncated
+						return failures, fallback, truncated
 					}
 					if execRes.ExitCode == 0 {
 						passed := CheckResult{
@@ -368,14 +368,23 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						if firstFail != nil {
 							passed.Flaky = true
 							passed.Attempts = attempts
-							passed.FlakyFailures, passed.FlakyTruncated = parseFailures(firstFail.Combined)
+							var fallback []Failure
+							passed.FlakyFailures, fallback, passed.FlakyTruncated = parseFailures(firstFail.Combined)
+							if len(passed.FlakyFailures) == 0 {
+								passed.FlakyFailures = fallback
+							}
 						}
 						results[plan.index] = passed
 						setStatus(StatusPassed)
 						return
 					}
 
-					failures, truncated := parseFailures(execRes.Combined)
+					failures, fallback, truncated := parseFailures(execRes.Combined)
+					environmental := len(failures) == 0 && IsEnvironmental(execRes.ExitCode, execRes.Combined, plan.resolved.Command)
+					hint := ""
+					if environmental {
+						hint = environmentalHintForOutput(execRes.ExitCode, plan.resolved.Command, execRes.Combined)
+					}
 					filteredOut := 0
 					if opts.ChangedLinesOnly && !opts.ForceFull && isLinterCheck(plan.cfg) && len(hunkRanges) > 0 && len(failures) > 0 {
 						var kept []Failure
@@ -405,6 +414,9 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						}
 					}
 					if len(failures) == 0 {
+						failures = fallback
+					}
+					if len(failures) == 0 {
 						failures = []Failure{
 							{
 								Message:    fmt.Sprintf("command exited with code %d", execRes.ExitCode),
@@ -412,7 +424,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 							},
 						}
 					}
-					if strings.Contains(plan.resolved.Command, "npx --no-install") {
+					if !environmental && strings.Contains(plan.resolved.Command, "npx --no-install") {
 						lowerOut := strings.ToLower(execRes.Combined)
 						if strings.Contains(lowerOut, "could not determine executable") ||
 							strings.Contains(lowerOut, "command not found") ||
@@ -430,16 +442,18 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						}
 					}
 					results[plan.index] = CheckResult{
-						Name:           plan.cfg.Name,
-						Status:         StatusFailed,
-						Fixed:          fixed,
-						WorkingDir:     plan.resolved.WorkingDir,
-						DurationMs:     dur,
-						Command:        plan.resolved.Command,
-						Attempts:       attemptsField,
-						FilteredOut:    filteredOut,
-						TruncatedCount: truncated,
-						Failures:       failures,
+						Name:              plan.cfg.Name,
+						Status:            StatusFailed,
+						Environmental:     environmental,
+						EnvironmentalHint: hint,
+						Fixed:             fixed,
+						WorkingDir:        plan.resolved.WorkingDir,
+						DurationMs:        dur,
+						Command:           plan.resolved.Command,
+						Attempts:          attemptsField,
+						FilteredOut:       filteredOut,
+						TruncatedCount:    truncated,
+						Failures:          failures,
 					}
 					setStatus(StatusFailed)
 					if opts.FailFast && !opts.ForceFull {

@@ -114,3 +114,13 @@ func TestLoadOldFormatRecord(t *testing.T) {
 		t.Fatalf("old record failed to load: %+v", records)
 	}
 }
+
+func TestEnvironmentalAuditHistory(t *testing.T) {
+	rec := FromReport("cli", &runner.RunReport{Audit: &runner.AuditReport{EnvFailures: []string{"a", "b"}}})
+	if rec.Audit == nil || rec.Audit.EnvFailures != 2 {
+		t.Fatalf("record: %+v", rec.Audit)
+	}
+	if summary := Summarize([]Record{rec}, 30); summary.EnvFailures != 2 {
+		t.Fatalf("summary: %+v", summary)
+	}
+}

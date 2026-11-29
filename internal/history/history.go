@@ -42,6 +42,7 @@ type CheckRecord struct {
 type AuditRecord struct {
 	FullDurationMs int64 `json:"full_duration_ms"`
 	FalseNegatives int   `json:"false_negatives"`
+	EnvFailures    int   `json:"env_failures,omitempty"`
 }
 
 // Record stores scope decisions and aggregate telemetry without raw diagnostics.
@@ -82,6 +83,7 @@ type Summary struct {
 	TotalChecksSkipped int            `json:"total_checks_skipped"`
 	AuditedRuns        int            `json:"audited_runs"`
 	FalseNegatives     int            `json:"false_negatives"`
+	EnvFailures        int            `json:"env_failures"`
 	ScopeCounts        map[string]int `json:"scope_counts"`
 	FullSuiteReasons   map[string]int `json:"full_suite_reasons"`
 	FlakyChecks        int            `json:"flaky_checks"`
@@ -134,6 +136,7 @@ func FromReport(source string, report *runner.RunReport) Record {
 		rec.Audit = &AuditRecord{
 			FullDurationMs: report.Audit.FullDurationMs,
 			FalseNegatives: len(report.Audit.FalseNegatives),
+			EnvFailures:    len(report.Audit.EnvFailures),
 		}
 	}
 	paths := append([]string{}, report.ChangedFiles...)
@@ -319,6 +322,7 @@ func Summarize(records []Record, days int) Summary {
 		if r.Audit != nil {
 			s.AuditedRuns++
 			s.FalseNegatives += r.Audit.FalseNegatives
+			s.EnvFailures += r.Audit.EnvFailures
 		}
 		for _, check := range r.Checks {
 			if check.Flaky {
