@@ -34,7 +34,7 @@ Coding agents waste **minutes** and **thousands of context tokens** running full
 | **Raw `go test -v ./...`** *(4-service monorepo)* | Host state drift | All 4 Go services | `41.4s` | `43.5 KB` (~10.9k tokens) |
 | **`quench` (Diff-Aware + Compact JSON)** | **0ms** (warm / local) | **Changed pkg + reverse importers** | **`4.13s`** *(uncached)* / **`2.18s`** *(cached)* | **`702 B`** (`98.4%` smaller, 9 checks skipped) |
 
-> Measured on a real polyglot monorepo (4 Go services + Next.js) after a single-file edit: `quench run --local --compact --no-cache --json` ran in `4.13s` (`~10x` faster than full `go test -v ./...` at `41.4s`) and compressed `16.6 KB` of scoped raw stdout (`43.5 KB` full suite) down to `702 B` of indented JSON (`97.3%–98.4%` reduction).
+> Measured on a real polyglot monorepo (4 Go services + Next.js) after a single-file edit: `quench run --local --compact --no-cache --json` ran in `4.13s` (`~10x` faster than full `go test -v ./...` at `41.4s`) and compressed `16.6 KB` of scoped raw stdout (`43.5 KB` full suite) down to `702 B` of indented JSON (`95.8%–98.4%` reduction).
 
 ### Key Capabilities
 
