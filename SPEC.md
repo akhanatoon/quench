@@ -241,6 +241,23 @@ an audit count and one line per finding. SARIF and GitHub output stay unchanged.
 One history entry records the narrow run and its audit summary. MCP
 `verify_changes` accepts the equivalent optional boolean `audit` (default `false`).
 
+### Check retries and flaky detection
+
+`retries: N` on a check (0-3) and top-level `default_retries` (0-3) re-run a failing
+**test** check (kind `test`, or no kind and a test parser: go-test, vitest, jest, pytest,
+rust-test, nextest, node-test, bun-test, junit-xml) up to N more times with the same
+command. Lint, typecheck and build checks are never retried; values above 3 are config
+errors. `quench run --retries N` overrides config for eligible checks.
+
+If a retry passes, the check is `passed` with `flaky: true`, `attempts` (total runs) and
+`flaky_failures` (failures of the first attempt). If every attempt fails, it is `failed`
+with `attempts = N+1` and the failures of the last attempt. Timeouts, execution errors and
+cancellation are never retried. A run containing a flaky pass is not memoized. Text output
+marks flaky passes `[PASS~]`, GitHub output emits `::warning`, SARIF is unchanged. History
+records `flaky`/`attempts` per check; `quench stats` reports `flaky_checks` and `top_flaky`
+(top 5 check names by flaky count). In `--audit`, a flaky narrow pass that fails in the
+full run is a normal false negative.
+
 ## 5. Faz Bazlı Geliştirme Planı
 
 1. **Faz 1 — İskelet, Config & Diff Motoru**

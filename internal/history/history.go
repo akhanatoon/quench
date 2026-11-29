@@ -35,6 +35,8 @@ type CheckRecord struct {
 	ScopeReason  string   `json:"scope_reason,omitempty"`
 	DurationMs   int64    `json:"duration_ms"`
 	Fingerprints []string `json:"fps,omitempty"`
+	Flaky        bool     `json:"flaky,omitempty"`
+	Attempts     int      `json:"attempts,omitempty"`
 }
 
 type AuditRecord struct {
@@ -82,6 +84,14 @@ type Summary struct {
 	FalseNegatives     int            `json:"false_negatives"`
 	ScopeCounts        map[string]int `json:"scope_counts"`
 	FullSuiteReasons   map[string]int `json:"full_suite_reasons"`
+	FlakyChecks        int            `json:"flaky_checks"`
+	TopFlaky           []FlakyCount   `json:"top_flaky,omitempty"`
+}
+
+// FlakyCount is the number of flaky passes recorded for one check name.
+type FlakyCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
 }
 
 // Path returns the per-repository JSONL history path under the user cache directory
@@ -139,6 +149,7 @@ func FromReport(source string, report *runner.RunReport) Record {
 		cr := CheckRecord{
 			Name: ch.Name, Status: ch.Status, Scope: ch.Scope,
 			ScopeReason: string(reason), DurationMs: ch.DurationMs,
+			Flaky: ch.Flaky, Attempts: ch.Attempts,
 		}
 		seen := make(map[string]bool)
 		for _, failure := range ch.Failures {
@@ -289,6 +300,7 @@ func Summarize(records []Record, days int) Summary {
 	if len(records) == 0 {
 		return s
 	}
+	flakyByName := make(map[string]int)
 	for _, r := range records {
 		switch strings.ToLower(r.Source) {
 		case "mcp":
@@ -309,6 +321,10 @@ func Summarize(records []Record, days int) Summary {
 			s.FalseNegatives += r.Audit.FalseNegatives
 		}
 		for _, check := range r.Checks {
+			if check.Flaky {
+				s.FlakyChecks++
+				flakyByName[check.Name]++
+			}
 			switch check.Scope {
 			case runner.ScopeTargeted, runner.ScopeFull, runner.ScopeSkipped:
 				s.ScopeCounts[check.Scope]++
@@ -322,6 +338,18 @@ func Summarize(records []Record, days int) Summary {
 		s.TotalRawBytes += r.RawBytes
 		s.TotalReportBytes += r.ReportBytes
 		s.TotalChecksSkipped += r.Skipped
+	}
+	for name, count := range flakyByName {
+		s.TopFlaky = append(s.TopFlaky, FlakyCount{Name: name, Count: count})
+	}
+	sort.Slice(s.TopFlaky, func(i, j int) bool {
+		if s.TopFlaky[i].Count != s.TopFlaky[j].Count {
+			return s.TopFlaky[i].Count > s.TopFlaky[j].Count
+		}
+		return s.TopFlaky[i].Name < s.TopFlaky[j].Name
+	})
+	if len(s.TopFlaky) > 5 {
+		s.TopFlaky = s.TopFlaky[:5]
 	}
 	s.AvgDurationMs = s.TotalDurationMs / int64(s.TotalRuns)
 	s.PassRatePct = round1(float64(s.PassedRuns) * 100 / float64(s.TotalRuns))

@@ -77,6 +77,9 @@ func Parse(parserName string, command string, projectDir string, output string) 
 	return FinalizeFailures(raw, projectDir)
 }
 
+// ResolveKind returns the parser kind Parse would use for an explicit parser name and command.
+func ResolveKind(explicit, command string) string { return resolveParserKind(explicit, command) }
+
 func resolveParserKind(explicit string, command string) string {
 	explicit = strings.ToLower(strings.TrimSpace(explicit))
 	if explicit != "" && explicit != "auto" {

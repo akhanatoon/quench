@@ -48,6 +48,13 @@ func FormatGitHub(r *RunReport) string {
 		}
 	}
 
+	for _, ch := range r.Checks {
+		if ch.Flaky {
+			title := escapeGitHubProperty(fmt.Sprintf("quench (%s)", ch.Name))
+			lines = append(lines, fmt.Sprintf("::warning title=%s::flaky: passed on attempt %d", title, ch.Attempts))
+		}
+	}
+
 	if len(lines) == 0 && r.Status == StatusPassedWithFiltered {
 		totalFiltered := 0
 		for _, ch := range r.Checks {

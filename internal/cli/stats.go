@@ -66,6 +66,12 @@ func newStatsCmd() *cobra.Command {
 			fmt.Fprintf(out, "  Checks skipped:%d unrelated checks avoided\n", summary.TotalChecksSkipped)
 			fmt.Fprintf(out, "  Audits:        %d runs, %d false negative(s)\n", summary.AuditedRuns, summary.FalseNegatives)
 			fmt.Fprintf(out, "  Check scopes:  %d targeted, %d full, %d skipped\n", summary.ScopeCounts[runner.ScopeTargeted], summary.ScopeCounts[runner.ScopeFull], summary.ScopeCounts[runner.ScopeSkipped])
+			if summary.FlakyChecks > 0 {
+				fmt.Fprintf(out, "  Flaky checks:  %d flaky pass(es)\n", summary.FlakyChecks)
+				for _, f := range summary.TopFlaky {
+					fmt.Fprintf(out, "  Flaky:         %s (%d)\n", f.Name, f.Count)
+				}
+			}
 			reasons := make([]string, 0, len(summary.FullSuiteReasons))
 			for reason := range summary.FullSuiteReasons {
 				reasons = append(reasons, reason)

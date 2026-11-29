@@ -29,6 +29,9 @@ const (
 	WorkspaceModeBind = "bind"
 	WorkspaceModeCopy = "copy"
 
+	// MaxRetries is the upper bound for retries and default_retries.
+	MaxRetries = 3
+
 	KindTest      = "test"
 	KindLint      = "lint"
 	KindTypecheck = "typecheck"
@@ -64,6 +67,9 @@ type Config struct {
 
 	// MaxParallel caps concurrently executing checks within a wave (0 = unlimited).
 	MaxParallel int `yaml:"max_parallel,omitempty" json:"max_parallel,omitempty"`
+
+	// DefaultRetries is the retry count (0-3) for test checks that omit retries.
+	DefaultRetries int `yaml:"default_retries,omitempty" json:"default_retries,omitempty"`
 }
 
 type SandboxConfig struct {
@@ -117,6 +123,8 @@ type CheckConfig struct {
 	Env        map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
 	Extensions []string          `yaml:"extensions,omitempty" json:"extensions,omitempty"`
 	DependsOn  []string          `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
+	// Retries re-runs a failing test check up to N times (0-3) to detect flaky tests.
+	Retries int `yaml:"retries,omitempty" json:"retries,omitempty"`
 }
 
 func (c CheckConfig) ParsedTimeout() time.Duration {
@@ -328,6 +336,9 @@ func Validate(cfg *Config) error {
 	if cfg.MaxParallel < 0 {
 		return fmt.Errorf("invalid max_parallel %d (must be >= 0)", cfg.MaxParallel)
 	}
+	if cfg.DefaultRetries < 0 || cfg.DefaultRetries > MaxRetries {
+		return fmt.Errorf("invalid default_retries %d (must be 0-%d)", cfg.DefaultRetries, MaxRetries)
+	}
 	if len(cfg.Checks) == 0 {
 		return errors.New("at least one check must be defined")
 	}
@@ -344,6 +355,9 @@ func Validate(cfg *Config) error {
 		seen[ch.Name] = true
 		if ch.Kind != "" && !slices.Contains([]string{KindTest, KindLint, KindTypecheck, KindBuild}, ch.Kind) {
 			return fmt.Errorf("check %q has invalid kind %q", ch.Name, ch.Kind)
+		}
+		if ch.Retries < 0 || ch.Retries > MaxRetries {
+			return fmt.Errorf("check %q has invalid retries %d (must be 0-%d)", ch.Name, ch.Retries, MaxRetries)
 		}
 		if ch.Command == "" {
 			return fmt.Errorf("check %q command cannot be empty", ch.Name)
