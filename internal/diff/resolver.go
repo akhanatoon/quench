@@ -45,14 +45,13 @@ var stackCriticalFiles = map[config.StackType]map[string]bool{
 		".cargo/config.toml":  true,
 	},
 	config.StackNode: {
-		"package.json":       true,
-		"package-lock.json":  true,
-		"pnpm-lock.yaml":     true,
-		"yarn.lock":          true,
-		"bun.lock":           true,
-		"bun.lockb":          true,
-		"tsconfig.json":      true,
-		"tsconfig.base.json": true,
+		"package.json":        true,
+		"package-lock.json":   true,
+		"pnpm-lock.yaml":      true,
+		"pnpm-workspace.yaml": true,
+		"yarn.lock":           true,
+		"bun.lock":            true,
+		"bun.lockb":           true,
 	},
 	config.StackPython: {
 		"pyproject.toml":   true,
@@ -67,12 +66,48 @@ var stackCriticalFiles = map[config.StackType]map[string]bool{
 	},
 }
 
+// nodeRootCriticalFile matches repository-root configuration that can affect
+// every workspace package. It must receive a repository-relative path.
+func nodeRootCriticalFile(f string) bool {
+	if path.Dir(f) != "." {
+		return false
+	}
+	for _, pattern := range []string{"eslint.config.*", ".eslintrc*", "vitest.workspace.*", "vitest.config.*", "jest.config.*", "babel.config.*"} {
+		if matched, _ := path.Match(pattern, f); matched {
+			return true
+		}
+	}
+	switch f {
+	case "turbo.json", "nx.json", ".npmrc", ".nvmrc", "tsconfig.json", "tsconfig.base.json":
+		return true
+	}
+	return false
+}
+
+// nodeTSConfigFile matches tsconfig*.json and jsconfig*.json at any depth.
+func nodeTSConfigFile(f string) bool {
+	base := path.Base(f)
+	for _, pattern := range []string{"tsconfig*.json", "jsconfig*.json"} {
+		if matched, _ := path.Match(pattern, base); matched {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckCriticalTrigger reports whether any changed file forces a full-suite verification run.
 func CheckCriticalTrigger(stack config.StackType, changedFiles []string) (bool, string) {
+	return checkCriticalTrigger(stack, changedFiles, true)
+}
+
+func checkCriticalTrigger(stack config.StackType, changedFiles []string, repoRelative bool) (bool, string) {
 	stackMap := stackCriticalFiles[stack]
 	for _, f := range changedFiles {
 		base := path.Base(f)
 		if globalCriticalFiles[f] || globalCriticalFiles[base] {
+			return true, f
+		}
+		if repoRelative && stack == config.StackNode && nodeRootCriticalFile(f) {
 			return true, f
 		}
 		if stackMap != nil && (stackMap[f] || stackMap[base]) {
@@ -111,6 +146,25 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 	if check.Stack != "" {
 		effectiveStack = check.Stack
 	}
+	var workspace *jsWorkspace
+	if effectiveStack == config.StackNode {
+		workspace = loadJSWorkspace(repoDir)
+		allChanged := append(append([]string(nil), changedFiles...), deletedFiles...)
+		changedFiles = append(append([]string(nil), changedFiles...), jsExternalImporterSeeds(repoDir, workspace, allChanged)...)
+	}
+	if effectiveStack == config.StackNode {
+		for _, entry := range []struct {
+			files []string
+			verb  string
+		}{{changedFiles, "modified"}, {deletedFiles, "deleted"}} {
+			for _, f := range entry.files {
+				if nodeRootCriticalFile(f) {
+					workDir := filepath.Join(repoDir, filepath.FromSlash(check.WorkingDir))
+					return ResolvedCheck{Command: expandFullSuiteCommand(workDir, check.Command), WorkingDir: check.WorkingDir, FullSuite: true, FullSuiteReason: "critical file " + entry.verb + ": " + f}
+				}
+			}
+		}
+	}
 
 	workDir := repoDir
 	scopedFiles := changedFiles
@@ -121,7 +175,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 		scopedDeleted = filterToWorkingDir(deletedFiles, check.WorkingDir)
 		// Also check if root quench.yaml changed or was deleted
 		for _, f := range changedFiles {
-			if globalCriticalFiles[f] {
+			if globalCriticalFiles[f] || (effectiveStack == config.StackNode && path.Dir(f) == "." && stackCriticalFiles[config.StackNode][f]) {
 				return ResolvedCheck{
 					Command:         expandFullSuiteCommand(workDir, check.Command),
 					WorkingDir:      check.WorkingDir,
@@ -132,7 +186,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			}
 		}
 		for _, f := range deletedFiles {
-			if globalCriticalFiles[f] {
+			if globalCriticalFiles[f] || (effectiveStack == config.StackNode && path.Dir(f) == "." && stackCriticalFiles[config.StackNode][f]) {
 				return ResolvedCheck{
 					Command:         expandFullSuiteCommand(workDir, check.Command),
 					WorkingDir:      check.WorkingDir,
@@ -142,7 +196,33 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 				}
 			}
 		}
+		if effectiveStack == config.StackNode {
+			for _, entry := range []struct {
+				files []string
+				verb  string
+			}{{scopedFiles, "modified"}, {scopedDeleted, "deleted"}} {
+				for _, f := range entry.files {
+					if nodeTSConfigFile(f) {
+						return ResolvedCheck{
+							Command:         expandFullSuiteCommand(workDir, check.Command),
+							WorkingDir:      check.WorkingDir,
+							FullSuite:       true,
+							FullSuiteReason: "critical file " + entry.verb + ": " + f,
+							MatchedFiles:    filterByExtensions(scopedFiles, check.Extensions),
+						}
+					}
+				}
+			}
+		}
+		if effectiveStack == config.StackNode && isJSRelatedCommand(check.Command) {
+			if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
+				return resolved
+			}
+		}
 		if len(scopedFiles) == 0 && len(scopedDeleted) == 0 {
+			if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
+				return resolved
+			}
 			return ResolvedCheck{
 				WorkingDir: check.WorkingDir,
 				Skip:       true,
@@ -158,7 +238,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 	matched := filterByExtensions(scopedFiles, check.Extensions)
 	matchedDeleted := filterByExtensions(scopedDeleted, check.Extensions)
 
-	if fullSuite, reason := CheckCriticalTrigger(effectiveStack, scopedFiles); fullSuite {
+	if fullSuite, reason := checkCriticalTrigger(effectiveStack, scopedFiles, check.WorkingDir == ""); fullSuite {
 		cmd := expandFullSuiteCommand(workDir, check.Command)
 		return ResolvedCheck{
 			Command:         cmd,
@@ -168,7 +248,7 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			MatchedFiles:    matched,
 		}
 	}
-	if fullSuite, reason := CheckCriticalTrigger(effectiveStack, scopedDeleted); fullSuite {
+	if fullSuite, reason := checkCriticalTrigger(effectiveStack, scopedDeleted, check.WorkingDir == ""); fullSuite {
 		cmd := expandFullSuiteCommand(workDir, check.Command)
 		return ResolvedCheck{
 			Command:         cmd,
@@ -180,6 +260,9 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 	}
 
 	if len(matched) == 0 && len(matchedDeleted) == 0 {
+		if resolved, ok := resolveJSWorkspaceDependency(repoDir, workDir, workspace, check, changedFiles, deletedFiles); ok {
+			return resolved
+		}
 		return ResolvedCheck{
 			WorkingDir: check.WorkingDir,
 			Skip:       true,
@@ -262,6 +345,10 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 				MatchedFiles:    matched,
 			}
 		}
+		if effectiveStack == config.StackNode && isJSTestCheck(check) {
+			targets := jsCheckTargets(repoDir, workDir, workspace, check, changedFiles, deletedFiles, matched)
+			return resolvedJSTargets(check, targets)
+		}
 		tests := resolvePythonTests(workDir, matched)
 		if len(tests) == 0 {
 			return ResolvedCheck{
@@ -291,11 +378,8 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 			}
 		}
 		targets := matched
-		if effectiveStack == config.StackNode &&
-			strings.Contains(strings.ToLower(check.Name), "test") &&
-			!strings.Contains(check.Command, "vitest related") &&
-			!strings.Contains(check.Command, "--findRelatedTests") {
-			targets = filterByExtensions(ExpandJSReverseImporters(workDir, matched), check.Extensions)
+		if effectiveStack == config.StackNode && isJSTestCheck(check) {
+			targets = jsCheckTargets(repoDir, workDir, workspace, check, changedFiles, deletedFiles, matched)
 		}
 		filesArg := strings.Join(quoteArgs(targets), " ")
 		cmd := replacePlaceholders(check.Command, quoteArgs(targets), "./...", filesArg)

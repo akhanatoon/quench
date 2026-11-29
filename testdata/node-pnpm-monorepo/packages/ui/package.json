@@ -1,0 +1,1 @@
+{"name":"@fx/ui","exports":{".":"./src/index.ts"},"dependencies":{"@fx/utils":"workspace:*"}}

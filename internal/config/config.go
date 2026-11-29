@@ -29,6 +29,11 @@ const (
 	WorkspaceModeBind = "bind"
 	WorkspaceModeCopy = "copy"
 
+	KindTest      = "test"
+	KindLint      = "lint"
+	KindTypecheck = "typecheck"
+	KindBuild     = "build"
+
 	ScopeProject         = "project"
 	ScopeChangedFiles    = "changed_files"
 	ScopeChangedPackages = "changed_packages"
@@ -100,6 +105,7 @@ func (s SandboxConfig) ParsedIdleTimeout() time.Duration {
 
 type CheckConfig struct {
 	Name       string            `yaml:"name" json:"name"`
+	Kind       string            `yaml:"kind,omitempty" json:"kind,omitempty"`
 	Command    string            `yaml:"command" json:"command"`
 	FixCommand string            `yaml:"fix_command,omitempty" json:"fix_command,omitempty"`
 	Scope      string            `yaml:"scope" json:"scope"`
@@ -336,6 +342,9 @@ func Validate(cfg *Config) error {
 			return fmt.Errorf("duplicate check name %q", ch.Name)
 		}
 		seen[ch.Name] = true
+		if ch.Kind != "" && !slices.Contains([]string{KindTest, KindLint, KindTypecheck, KindBuild}, ch.Kind) {
+			return fmt.Errorf("check %q has invalid kind %q", ch.Name, ch.Kind)
+		}
 		if ch.Command == "" {
 			return fmt.Errorf("check %q command cannot be empty", ch.Name)
 		}
