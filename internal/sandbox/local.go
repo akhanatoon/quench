@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"io"
 	"bytes"
 	"context"
 	"errors"
@@ -87,9 +88,7 @@ func (l *LocalSandbox) ExecWithEnv(ctx context.Context, workingDir string, _ str
 	cmd.WaitDelay = 2 * time.Second
 
 	var stdout, stderr, combined bytes.Buffer
-	var outMu sync.Mutex
-	cmd.Stdout = &multiWriter{mu: &outMu, a: &stdout, b: &combined}
-	cmd.Stderr = &multiWriter{mu: &outMu, a: &stderr, b: &combined}
+	cmd.Stdout, cmd.Stderr = newTeeWriters(&stdout, &stderr, &combined)
 
 	err := cmd.Run()
 	if errors.Is(tctx.Err(), context.DeadlineExceeded) {
@@ -144,6 +143,14 @@ type multiWriter struct {
 	mu *sync.Mutex
 	a  *bytes.Buffer
 	b  *bytes.Buffer
+}
+
+// newTeeWriters returns the stdout and stderr writers for a command run. Both
+// tee into the shared combined buffer under one mutex. It is the only way
+// multiWriters are built (local and docker exec), so a nil mutex cannot recur.
+func newTeeWriters(stdout, stderr, combined *bytes.Buffer) (io.Writer, io.Writer) {
+	mu := &sync.Mutex{}
+	return &multiWriter{mu: mu, a: stdout, b: combined}, &multiWriter{mu: mu, a: stderr, b: combined}
 }
 
 func (m *multiWriter) Write(p []byte) (int, error) {

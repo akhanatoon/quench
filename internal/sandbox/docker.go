@@ -150,6 +150,80 @@ func (d *DockerSandbox) inspect(ctx context.Context) (*inspectData, error) {
 	return &items[0], nil
 }
 
+// isNameConflict reports a "container name already in use" error from docker run.
+func isNameConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "conflict") && strings.Contains(m, "already in use")
+}
+
+// isNoSuchContainer reports that the container vanished (e.g. removed between
+// inspect and start by another run or by idle cleanup).
+func isNoSuchContainer(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "no such container")
+}
+
+// ensureContainer makes the warm container exist and run: reuse it when
+// running, `docker start` it when stopped, recreate it when its image or
+// workspace mode changed, create it only when absent. It tolerates races with
+// other quench processes (name conflict on create, container gone on start)
+// by re-inspecting a bounded number of times.
+func (d *DockerSandbox) ensureContainer(ctx context.Context, wsMode string) error {
+	const maxAttempts = 4
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		info, err := d.inspect(ctx)
+		if err != nil {
+			info = nil
+		}
+		if info != nil {
+			existingMode := info.Config.Labels["quench.workspace_mode"]
+			modeChanged := (existingMode != "" && existingMode != wsMode) ||
+				(existingMode == "" && wsMode == config.WorkspaceModeCopy)
+			if desiredImg := d.configuredImage(); (desiredImg != "" && info.Config.Image != desiredImg) || modeChanged {
+				_, _ = dockerOutput(ctx, 15*time.Second, "rm", "-f", d.containerName)
+				info = nil
+			}
+		}
+
+		if info == nil {
+			err := d.startNewContainer(ctx, wsMode)
+			if err == nil {
+				d.syncMu.Lock()
+				d.lastSyncFingerprint = ""
+				d.syncMu.Unlock()
+				return nil
+			}
+			if isNameConflict(err) {
+				// Exists although inspect missed it (race or transient inspect
+				// failure): loop to inspect and reuse/start it.
+				lastErr = err
+				continue
+			}
+			return err
+		}
+
+		if info.State.Running {
+			return nil
+		}
+		_, err = dockerOutput(ctx, 15*time.Second, "start", d.containerName)
+		if err == nil {
+			return nil
+		}
+		if isNoSuchContainer(err) {
+			lastErr = err
+			continue // disappeared between inspect and start: create it
+		}
+		return fmt.Errorf("start stopped warm container %s: %w", d.containerName, err)
+	}
+	return fmt.Errorf("ensure warm container %s: %w", d.containerName, lastErr)
+}
+
 func (d *DockerSandbox) EnsureWarm(ctx context.Context) error {
 	if err := CheckDaemon(ctx); err != nil {
 		return err
@@ -157,29 +231,8 @@ func (d *DockerSandbox) EnsureWarm(ctx context.Context) error {
 
 	wsMode := d.effectiveWorkspaceMode(ctx)
 
-	info, err := d.inspect(ctx)
-	if err == nil && info != nil {
-		// Recreate if image or workspace mode changed in config
-		existingMode := info.Config.Labels["quench.workspace_mode"]
-		modeChanged := (existingMode != "" && existingMode != wsMode) ||
-			(existingMode == "" && wsMode == config.WorkspaceModeCopy)
-		if desiredImg := d.configuredImage(); (desiredImg != "" && info.Config.Image != desiredImg) || modeChanged {
-			_ = d.Teardown(ctx)
-			info = nil
-		}
-	}
-
-	if info == nil {
-		if err := d.startNewContainer(ctx, wsMode); err != nil {
-			return err
-		}
-		d.syncMu.Lock()
-		d.lastSyncFingerprint = ""
-		d.syncMu.Unlock()
-	} else if !info.State.Running {
-		if _, err := dockerOutput(ctx, 15*time.Second, "start", d.containerName); err != nil {
-			return fmt.Errorf("start stopped warm container %s: %w", d.containerName, err)
-		}
+	if err := d.ensureContainer(ctx, wsMode); err != nil {
+		return err
 	}
 
 	if wsMode == config.WorkspaceModeCopy {
@@ -430,8 +483,7 @@ func (d *DockerSandbox) execRawWithEnv(ctx context.Context, command string, env 
 	}
 
 	var stdout, stderr, combined bytes.Buffer
-	cmd.Stdout = &multiWriter{a: &stdout, b: &combined}
-	cmd.Stderr = &multiWriter{a: &stderr, b: &combined}
+	cmd.Stdout, cmd.Stderr = newTeeWriters(&stdout, &stderr, &combined)
 
 	err := cmd.Run()
 	if errors.Is(tctx.Err(), context.DeadlineExceeded) {
@@ -787,7 +839,10 @@ func fileExists(p string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func dockerOutput(ctx context.Context, timeout time.Duration, args ...string) (string, error) {
+// dockerOutput runs a docker CLI command; a variable so tests can fake docker.
+var dockerOutput = realDockerOutput
+
+func realDockerOutput(ctx context.Context, timeout time.Duration, args ...string) (string, error) {
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(tctx, "docker", args...)
