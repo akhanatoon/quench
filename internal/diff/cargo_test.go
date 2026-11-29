@@ -54,8 +54,11 @@ renamed = { package = "a", path = 'crates/a' }
 	if c := w.crateOf("crates/a/src/lib.rs"); c == nil || c.Name != "a" {
 		t.Fatalf("nested crate: %#v", c)
 	}
-	if c := w.crateOf("other.rs"); c == nil || c.Name != "root" {
+	if c := w.crateOf("src/other.rs"); c == nil || c.Name != "root" {
 		t.Fatalf("root crate: %#v", c)
+	}
+	if c := w.crateOf("other.rs"); c != nil {
+		t.Fatalf("root crate must not own non-source paths: %#v", c)
 	}
 	if got := w.transitiveDependents([]string{"a"}); !reflect.DeepEqual(got, []string{"b"}) {
 		t.Fatalf("cycle: %v", got)

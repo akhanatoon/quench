@@ -127,6 +127,10 @@ func ExpandGoReverseImporters(repoDir string, changedPkgs []string) []string {
 	if len(modules) == 0 {
 		return changedPkgs
 	}
+	replaced := goLocalReplaceModules(repoDir, modules)
+	modules = append(modules, replaced...)
+	// Longer module paths take precedence when module paths overlap.
+	sort.SliceStable(modules, func(i, j int) bool { return len(modules[i].importPath) > len(modules[j].importPath) })
 
 	// Map: imported pkg ("./internal/config") -> set of importer pkgs ("./internal/runner")
 	revGraph := make(map[string]map[string]struct{})
@@ -212,11 +216,99 @@ func ExpandGoReverseImporters(repoDir string, changedPkgs []string) []string {
 		}
 	}
 
+	// A module mapped only through `replace` is nested without a go.work entry, so
+	// `go test` from the root cannot run its packages; its importers cover it. If
+	// nothing else remains, keep the packages rather than select no target at all.
+	inReplaced := func(pkg string) bool {
+		for _, m := range replaced {
+			rel, err := filepath.Rel(repoDir, m.dir)
+			if err != nil {
+				continue
+			}
+			if r := toGoPkgPath(filepath.ToSlash(rel)); pkg == r || strings.HasPrefix(pkg, r+"/") {
+				return true
+			}
+		}
+		return false
+	}
 	out := make([]string, 0, len(visited))
+	var runnable []string
 	for pkg := range visited {
 		out = append(out, pkg)
+		if !inReplaced(pkg) {
+			runnable = append(runnable, pkg)
+		}
+	}
+	if len(runnable) > 0 {
+		out = runnable
 	}
 	sort.Strings(out)
+	return out
+}
+
+var goReplaceRe = regexp.MustCompile(`^(?:replace\s+)?("[^"]+"|\S+)(?:\s+\S+)?\s*=>\s*("[^"]+"|\S+)`)
+
+// goLocalReplaceModules maps `replace X => ./dir` directives (go.mod of each module and
+// go.work) to modules rooted at dir, so importers of X are found from edits inside dir.
+func goLocalReplaceModules(repoDir string, modules []goWorkspaceModule) []goWorkspaceModule {
+	known := map[string]bool{}
+	for _, m := range modules {
+		known[m.dir] = true
+	}
+	files := []string{filepath.Join(repoDir, "go.work")}
+	for _, m := range modules {
+		files = append(files, filepath.Join(m.dir, "go.mod"))
+	}
+	var out []goWorkspaceModule
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		base := filepath.Dir(file)
+		inBlock := false
+		for _, line := range strings.Split(stripGoWorkComments(string(data)), "\n") {
+			line = strings.TrimSpace(line)
+			if inBlock && line == ")" {
+				inBlock = false
+				continue
+			}
+			if line == "replace (" || line == "replace(" {
+				inBlock = true
+				continue
+			}
+			if !inBlock && !strings.HasPrefix(line, "replace ") {
+				continue
+			}
+			m := goReplaceRe.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			from, to := m[1], m[2]
+			if u, err := strconv.Unquote(from); err == nil {
+				from = u
+			}
+			if u, err := strconv.Unquote(to); err == nil {
+				to = u
+			} else {
+				to = strings.Trim(to, `"`)
+			}
+			to = strings.ReplaceAll(to, `\`, "/")
+			if !strings.HasPrefix(to, "./") && !strings.HasPrefix(to, "../") && to != "." && !filepath.IsAbs(to) {
+				continue
+			}
+			dir := to
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(base, filepath.FromSlash(dir))
+			}
+			dir = filepath.Clean(dir)
+			if rel, err := filepath.Rel(repoDir, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || known[dir] {
+				continue
+			}
+			known[dir] = true
+			out = append(out, goWorkspaceModule{dir, from})
+		}
+	}
 	return out
 }
 
