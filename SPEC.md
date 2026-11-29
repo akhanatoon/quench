@@ -210,6 +210,20 @@ Expose edilen tool'lar:
 
 ---
 
+### `quench run --audit`
+
+`--audit` first runs normal diff-scoped verification, then runs the full suite for
+the same selected checks without reading or writing the memo cache. The full pass
+does not filter diagnostics to changed lines or stop after a failure. `--only`
+still limits which checks run. With `--fix`, fixes run only before the narrow pass.
+
+The narrow report retains its status and exit code. JSON adds an `audit` object
+with `full_duration_ms`, `full_status`, and `false_negatives`; each finding includes
+the check, its narrow scope/reason, and fingerprints of missed failures. Text adds
+an audit count and one line per finding. SARIF and GitHub output stay unchanged.
+One history entry records the narrow run and its audit summary. MCP
+`verify_changes` accepts the equivalent optional boolean `audit` (default `false`).
+
 ## 5. Faz Bazlı Geliştirme Planı
 
 1. **Faz 1 — İskelet, Config & Diff Motoru**

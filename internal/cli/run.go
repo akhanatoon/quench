@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ func newRunCmd() *cobra.Command {
 		noCache          bool
 		fix              bool
 		compact          bool
+		audit            bool
 	)
 
 	cmd := &cobra.Command{
@@ -70,7 +72,7 @@ func newRunCmd() *cobra.Command {
 				sandbox.BestEffortGC()
 			}
 
-			report, err := runner.Run(context.Background(), cfg, sb, runner.Options{
+			opts := runner.Options{
 				ProjectDir:       projectDir,
 				BaseRef:          baseRef,
 				OnlyChecks:       onlyChecks,
@@ -78,12 +80,27 @@ func newRunCmd() *cobra.Command {
 				ChangedLinesOnly: changedLinesOnly,
 				NoCache:          noCache,
 				Fix:              fix,
-				Compact:          compact,
-			})
+			}
+			report, err := runner.Run(context.Background(), cfg, sb, opts)
 			if err != nil {
 				return err
 			}
+			if audit {
+				fullOpts := opts
+				fullOpts.ForceFull = true
+				fullOpts.Fix = false
+				full, fullErr := runner.Run(context.Background(), cfg, sb, fullOpts)
+				if fullErr != nil {
+					return fullErr
+				}
+				report.Audit = runner.CompareAudit(report, full)
+			}
 			_ = history.Append(projectDir, history.FromReport("cli", report))
+			if compact {
+				report.Checks = slices.DeleteFunc(report.Checks, func(ch runner.CheckResult) bool {
+					return ch.Status == runner.StatusSkipped
+				})
+			}
 
 			outFmt := strings.ToLower(strings.TrimSpace(format))
 			if jsonOut {
@@ -129,6 +146,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&noCache, "no-cache", false, "Bypass result memoization cache")
 	cmd.Flags().BoolVar(&fix, "fix", false, "Run configured auto-fix commands before verification")
 	cmd.Flags().BoolVar(&compact, "compact", false, "Omit skipped checks from report output")
+	cmd.Flags().BoolVar(&audit, "audit", false, "Also run the full suite and report checks the diff-scoped run missed")
 
 	return cmd
 }
@@ -183,5 +201,11 @@ func printHumanReport(cmd *cobra.Command, r *runner.RunReport) {
 	}
 	if omitted := r.Summary.Skipped - shownSkipped; omitted > 0 {
 		fmt.Fprintf(out, "  (%d skipped checks omitted; use without --compact to show)\n", omitted)
+	}
+	if r.Audit != nil {
+		fmt.Fprintf(out, "audit: %d false negative(s) (full suite %s)\n", len(r.Audit.FalseNegatives), time.Duration(r.Audit.FullDurationMs)*time.Millisecond)
+		for _, finding := range r.Audit.FalseNegatives {
+			fmt.Fprintf(out, "  - %s (narrow: %s) %d missed failure(s)\n", finding.Check, finding.NarrowScope, len(finding.Fingerprints))
+		}
 	}
 }

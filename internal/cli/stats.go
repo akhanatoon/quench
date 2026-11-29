@@ -3,8 +3,10 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 
 	"github.com/akhanatoon/quench/internal/history"
+	"github.com/akhanatoon/quench/internal/runner"
 	"github.com/spf13/cobra"
 )
 
@@ -62,6 +64,16 @@ func newStatsCmd() *cobra.Command {
 			fmt.Fprintf(out, "  Output volume: %s raw -> %s report (%.1f%% reduction, ~%d tokens saved)\n",
 				formatBytes(summary.TotalRawBytes), formatBytes(summary.TotalReportBytes), summary.ReductionPct, summary.EstTokensSaved)
 			fmt.Fprintf(out, "  Checks skipped:%d unrelated checks avoided\n", summary.TotalChecksSkipped)
+			fmt.Fprintf(out, "  Audits:        %d runs, %d false negative(s)\n", summary.AuditedRuns, summary.FalseNegatives)
+			fmt.Fprintf(out, "  Check scopes:  %d targeted, %d full, %d skipped\n", summary.ScopeCounts[runner.ScopeTargeted], summary.ScopeCounts[runner.ScopeFull], summary.ScopeCounts[runner.ScopeSkipped])
+			reasons := make([]string, 0, len(summary.FullSuiteReasons))
+			for reason := range summary.FullSuiteReasons {
+				reasons = append(reasons, reason)
+			}
+			sort.Strings(reasons)
+			for _, reason := range reasons {
+				fmt.Fprintf(out, "  Full suite:    %s (%d)\n", reason, summary.FullSuiteReasons[reason])
+			}
 			return nil
 		},
 	}

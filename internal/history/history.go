@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,39 +24,64 @@ const (
 
 var appendMu sync.Mutex
 
-// Record stores non-sensitive aggregate telemetry for a single verification run.
+var renameFile = os.Rename
+
+var maxHistoryBytes int64 = 5 * 1024 * 1024
+
+type CheckRecord struct {
+	Name         string   `json:"name"`
+	Status       string   `json:"status"`
+	Scope        string   `json:"scope,omitempty"`
+	ScopeReason  string   `json:"scope_reason,omitempty"`
+	DurationMs   int64    `json:"duration_ms"`
+	Fingerprints []string `json:"fps,omitempty"`
+}
+
+type AuditRecord struct {
+	FullDurationMs int64 `json:"full_duration_ms"`
+	FalseNegatives int   `json:"false_negatives"`
+}
+
+// Record stores scope decisions and aggregate telemetry without raw diagnostics.
 type Record struct {
-	Timestamp   time.Time `json:"ts"`
-	Source      string    `json:"source"` // "cli" or "mcp"
-	Mode        string    `json:"mode"`
-	Status      string    `json:"status"`
-	DurationMs  int64     `json:"duration_ms"`
-	RawBytes    int64     `json:"raw_bytes"`
-	ReportBytes int64     `json:"report_bytes"`
-	TotalChecks int       `json:"total_checks"`
-	Passed      int       `json:"passed"`
-	Failed      int       `json:"failed"`
-	Skipped     int       `json:"skipped"`
-	Cached      bool      `json:"cached"`
+	Timestamp   time.Time     `json:"ts"`
+	Source      string        `json:"source"` // "cli" or "mcp"
+	Mode        string        `json:"mode"`
+	Status      string        `json:"status"`
+	DurationMs  int64         `json:"duration_ms"`
+	RawBytes    int64         `json:"raw_bytes"`
+	ReportBytes int64         `json:"report_bytes"`
+	TotalChecks int           `json:"total_checks"`
+	Passed      int           `json:"passed"`
+	Failed      int           `json:"failed"`
+	Skipped     int           `json:"skipped"`
+	Cached      bool          `json:"cached"`
+	Checks      []CheckRecord `json:"checks,omitempty"`
+	ChangedHash string        `json:"changed_hash,omitempty"`
+	Audit       *AuditRecord  `json:"audit,omitempty"`
 }
 
 // Summary aggregates metrics across a window of recorded runs.
 type Summary struct {
-	Days               int     `json:"days"`
-	TotalRuns          int     `json:"total_runs"`
-	CLIRuns            int     `json:"cli_runs"`
-	MCPRuns            int     `json:"mcp_runs"`
-	PassedRuns         int     `json:"passed_runs"`
-	FailedRuns         int     `json:"failed_runs"`
-	CachedRuns         int     `json:"cached_runs"`
-	PassRatePct        float64 `json:"pass_rate_pct"`
-	TotalDurationMs    int64   `json:"total_duration_ms"`
-	AvgDurationMs      int64   `json:"avg_duration_ms"`
-	TotalRawBytes      int64   `json:"total_raw_bytes"`
-	TotalReportBytes   int64   `json:"total_report_bytes"`
-	ReductionPct       float64 `json:"reduction_pct"`
-	EstTokensSaved     int64   `json:"est_tokens_saved"`
-	TotalChecksSkipped int     `json:"total_checks_skipped"`
+	Days               int            `json:"days"`
+	TotalRuns          int            `json:"total_runs"`
+	CLIRuns            int            `json:"cli_runs"`
+	MCPRuns            int            `json:"mcp_runs"`
+	PassedRuns         int            `json:"passed_runs"`
+	FailedRuns         int            `json:"failed_runs"`
+	CachedRuns         int            `json:"cached_runs"`
+	PassRatePct        float64        `json:"pass_rate_pct"`
+	TotalDurationMs    int64          `json:"total_duration_ms"`
+	AvgDurationMs      int64          `json:"avg_duration_ms"`
+	TotalRawBytes      int64          `json:"total_raw_bytes"`
+	TotalReportBytes   int64          `json:"total_report_bytes"`
+	ReductionPct       float64        `json:"reduction_pct"`
+	EstTokensSaved     int64          `json:"est_tokens_saved"`
+	TotalChecksSkipped int            `json:"total_checks_skipped"`
+	AuditedRuns        int            `json:"audited_runs"`
+	FalseNegatives     int            `json:"false_negatives"`
+	ScopeCounts        map[string]int `json:"scope_counts"`
+	FullSuiteReasons   map[string]int `json:"full_suite_reasons"`
 }
 
 // Path returns the per-repository JSONL history path under the user cache directory
@@ -77,7 +103,7 @@ func Path(projectDir string) string {
 	return filepath.Join(base, "quench", "history", id+".jsonl")
 }
 
-// FromReport converts a RunReport into a lightweight, secret-free telemetry Record.
+// FromReport converts a RunReport into history with hashed changed paths and failures.
 func FromReport(source string, report *runner.RunReport) Record {
 	rec := Record{
 		Timestamp: time.Now().UTC(),
@@ -94,6 +120,37 @@ func FromReport(source string, report *runner.RunReport) Record {
 	rec.Failed = report.Summary.Failed
 	rec.Skipped = report.Summary.Skipped
 	rec.Cached = report.Cached
+	if report.Audit != nil {
+		rec.Audit = &AuditRecord{
+			FullDurationMs: report.Audit.FullDurationMs,
+			FalseNegatives: len(report.Audit.FalseNegatives),
+		}
+	}
+	paths := append([]string{}, report.ChangedFiles...)
+	paths = append(paths, report.DeletedFiles...)
+	sort.Strings(paths)
+	sum := sha256.Sum256([]byte(strings.Join(paths, "\n")))
+	rec.ChangedHash = hex.EncodeToString(sum[:])[:16]
+	for _, ch := range report.Checks {
+		reason := []rune(ch.ScopeReason)
+		if len(reason) > 120 {
+			reason = reason[:120]
+		}
+		cr := CheckRecord{
+			Name: ch.Name, Status: ch.Status, Scope: ch.Scope,
+			ScopeReason: string(reason), DurationMs: ch.DurationMs,
+		}
+		seen := make(map[string]bool)
+		for _, failure := range ch.Failures {
+			fp := runner.Fingerprint(ch.Name, failure)
+			if !seen[fp] {
+				cr.Fingerprints = append(cr.Fingerprints, fp)
+				seen[fp] = true
+			}
+		}
+		sort.Strings(cr.Fingerprints)
+		rec.Checks = append(rec.Checks, cr)
+	}
 	if report.OutputStats != nil {
 		rec.RawBytes = int64(report.OutputStats.RawBytes)
 		rec.ReportBytes = int64(report.OutputStats.ReportBytes)
@@ -101,7 +158,8 @@ func FromReport(source string, report *runner.RunReport) Record {
 	return rec
 }
 
-// Append writes one JSONL record to <projectDir>/.quench/history.jsonl.
+// Append writes one JSONL record to the repository's cache history, rotating once
+// the current file exceeds maxHistoryBytes before the append.
 func Append(projectDir string, rec Record) error {
 	if strings.TrimSpace(projectDir) == "" {
 		return nil
@@ -122,6 +180,18 @@ func Append(projectDir string, rec Record) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
+	if info, err := os.Stat(p); err == nil {
+		if info.Size() > maxHistoryBytes {
+			rotated := rotatedPath(p)
+			// Rotation is best effort (e.g. Windows file held open by another
+			// process): on failure keep appending to the current file.
+			if err := os.Remove(rotated); err == nil || errors.Is(err, os.ErrNotExist) {
+				_ = renameFile(p, rotated)
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
@@ -131,15 +201,35 @@ func Append(projectDir string, rec Record) error {
 	return err
 }
 
-// Load reads recorded runs from <projectDir>/.quench/history.jsonl.
+// Load reads the retained history followed by the current history file.
 // When days > 0, only records within the last days*24h are returned.
 func Load(projectDir string, days int) ([]Record, error) {
 	return loadAt(projectDir, days, time.Now().UTC())
 }
 
 func loadAt(projectDir string, days int, now time.Time) ([]Record, error) {
+	appendMu.Lock()
+	defer appendMu.Unlock()
+
+	var cutoff time.Time
+	if days > 0 {
+		cutoff = now.Add(-time.Duration(days) * 24 * time.Hour)
+	}
+
+	var out []Record
 	p := Path(projectDir)
-	f, err := os.Open(p)
+	for _, name := range []string{rotatedPath(p), p} {
+		records, err := loadFile(name, cutoff)
+		out = append(out, records...)
+		if err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+func loadFile(name string, cutoff time.Time) ([]Record, error) {
+	f, err := os.Open(name)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -147,12 +237,6 @@ func loadAt(projectDir string, days int, now time.Time) ([]Record, error) {
 		return nil, err
 	}
 	defer f.Close()
-
-	var cutoff time.Time
-	if days > 0 {
-		cutoff = now.Add(-time.Duration(days) * 24 * time.Hour)
-	}
-
 	var out []Record
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 16*1024), 1024*1024)
@@ -176,20 +260,31 @@ func loadAt(projectDir string, days int, now time.Time) ([]Record, error) {
 	return out, nil
 }
 
-// Reset removes the local history file if present.
+func rotatedPath(p string) string {
+	return strings.TrimSuffix(p, ".jsonl") + ".1.jsonl"
+}
+
+// Reset removes both current and retained history files if present.
 func Reset(projectDir string) error {
-	err := os.Remove(Path(projectDir))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	appendMu.Lock()
+	defer appendMu.Unlock()
+	p := Path(projectDir)
+	var errs []error
+	for _, name := range []string{rotatedPath(p), p} {
+		if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
-	return err
+	return errors.Join(errs...)
 }
 
 // Summarize aggregates records into a Summary.
 func Summarize(records []Record, days int) Summary {
 	s := Summary{
-		Days:      days,
-		TotalRuns: len(records),
+		Days:             days,
+		TotalRuns:        len(records),
+		ScopeCounts:      map[string]int{runner.ScopeTargeted: 0, runner.ScopeFull: 0, runner.ScopeSkipped: 0},
+		FullSuiteReasons: make(map[string]int),
 	}
 	if len(records) == 0 {
 		return s
@@ -208,6 +303,20 @@ func Summarize(records []Record, days int) Summary {
 		}
 		if r.Cached {
 			s.CachedRuns++
+		}
+		if r.Audit != nil {
+			s.AuditedRuns++
+			s.FalseNegatives += r.Audit.FalseNegatives
+		}
+		for _, check := range r.Checks {
+			switch check.Scope {
+			case runner.ScopeTargeted, runner.ScopeFull, runner.ScopeSkipped:
+				s.ScopeCounts[check.Scope]++
+			}
+			if check.Scope == runner.ScopeFull && check.ScopeReason != "" {
+				reason, _, _ := strings.Cut(check.ScopeReason, ":")
+				s.FullSuiteReasons[strings.TrimSpace(reason)]++
+			}
 		}
 		s.TotalDurationMs += r.DurationMs
 		s.TotalRawBytes += r.RawBytes

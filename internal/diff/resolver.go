@@ -78,6 +78,15 @@ func CheckCriticalTrigger(stack config.StackType, changedFiles []string) (bool, 
 	return false, ""
 }
 
+// ResolveFull expands a check to its full-suite command regardless of changed files.
+func ResolveFull(repoDir string, check config.CheckConfig) ResolvedCheck {
+	workDir := repoDir
+	if check.WorkingDir != "" {
+		workDir = filepath.Join(repoDir, filepath.FromSlash(check.WorkingDir))
+	}
+	return ResolvedCheck{Command: expandFullSuiteCommand(workDir, check.Command), WorkingDir: check.WorkingDir, FullSuite: true, FullSuiteReason: "audit: forced full suite"}
+}
+
 // Resolve builds the concrete command to execute (or marks Skip=true) for a check given changedFiles.
 func Resolve(repoDir string, stack config.StackType, check config.CheckConfig, changedFiles []string) ResolvedCheck {
 	return ResolveWithDeleted(repoDir, stack, check, changedFiles, nil)

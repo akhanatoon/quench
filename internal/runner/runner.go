@@ -27,6 +27,7 @@ type Options struct {
 	NoCache          bool
 	Fix              bool
 	Compact          bool
+	ForceFull        bool
 }
 
 // Run executes diff-aware checks against sb in parallel while preserving configured check order.
@@ -53,8 +54,9 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 	}
 
 	var memoKey string
-	if !opts.NoCache && !opts.Fix {
-		checkSpecs := make([]string, len(selected))
+	if !opts.NoCache && !opts.Fix && !opts.ForceFull {
+		checkSpecs := make([]string, len(selected)+1)
+		checkSpecs[len(selected)] = "scope-report-v1"
 		for i, ch := range selected {
 			checkSpecs[i] = ch.Name + "|" + ch.Command + "|" + ch.Image + "|" + ch.WorkingDir + "|" + formatCheckEnvSpec(ch.Env)
 		}
@@ -74,7 +76,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 	}
 
 	var hunkRanges map[string][]diff.LineRange
-	if opts.ChangedLinesOnly && len(changed) > 0 {
+	if opts.ChangedLinesOnly && !opts.ForceFull && len(changed) > 0 {
 		hunkRanges, _ = diff.ChangedLineRanges(ctx, absDir, opts.BaseRef)
 	}
 
@@ -91,7 +93,12 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 	var scopeReason string
 
 	for i, ch := range selected {
-		res := diff.ResolveWithDeleted(absDir, cfg.Stack, ch, changed, deleted)
+		var res diff.ResolvedCheck
+		if opts.ForceFull {
+			res = diff.ResolveFull(absDir, ch)
+		} else {
+			res = diff.ResolveWithDeleted(absDir, cfg.Stack, ch, changed, deleted)
+		}
 		plans[i] = plannedCheck{index: i, cfg: ch, resolved: res}
 		if res.FullSuite {
 			fullSuite = true
@@ -135,7 +142,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 
 		var statusMu sync.Mutex
 		for _, wave := range waves {
-			if opts.FailFast && runCtx.Err() != nil {
+			if opts.FailFast && !opts.ForceFull && runCtx.Err() != nil {
 				for _, idx := range wave {
 					p := plans[idx]
 					if p.resolved.Skip {
@@ -145,7 +152,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						Name:       p.cfg.Name,
 						Status:     StatusSkipped,
 						WorkingDir: p.resolved.WorkingDir,
-						SkipReason: "cancelled by --fail-fast",
+						SkipReason: SkipReasonFailFast,
 					}
 					statusByName[p.cfg.Name] = StatusSkipped
 				}
@@ -162,12 +169,12 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 				if p.resolved.Skip {
 					continue
 				}
-				if dep, failed := FailedDependency(p.cfg, statusByName); failed {
+				if dep, failed := FailedDependency(p.cfg, statusByName); failed && !opts.ForceFull {
 					results[p.index] = CheckResult{
 						Name:       p.cfg.Name,
 						Status:     StatusSkipped,
 						WorkingDir: p.resolved.WorkingDir,
-						SkipReason: "dependency failed: " + dep,
+						SkipReason: SkipReasonDepFailedPrefix + dep,
 					}
 					statusByName[p.cfg.Name] = StatusDepFailed
 					continue
@@ -180,12 +187,27 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						sem <- struct{}{}
 						defer func() { <-sem }()
 					}
+					if opts.FailFast && !opts.ForceFull && runCtx.Err() != nil {
+						results[plan.index] = CheckResult{
+							Name: plan.cfg.Name, Status: StatusSkipped, WorkingDir: plan.resolved.WorkingDir,
+							SkipReason: SkipReasonFailFast,
+						}
+						statusMu.Lock()
+						statusByName[plan.cfg.Name] = StatusSkipped
+						statusMu.Unlock()
+						return
+					}
 					cStart := time.Now()
 					fixed := false
 					if opts.Fix && plan.cfg.FixCommand != "" {
 						fixCfg := plan.cfg
 						fixCfg.Command = plan.cfg.FixCommand
-						fixRes := diff.ResolveWithDeleted(absDir, cfg.Stack, fixCfg, changed, deleted)
+						var fixRes diff.ResolvedCheck
+						if opts.ForceFull {
+							fixRes = diff.ResolveFull(absDir, fixCfg)
+						} else {
+							fixRes = diff.ResolveWithDeleted(absDir, cfg.Stack, fixCfg, changed, deleted)
+						}
 						if !fixRes.Skip {
 							var (
 								fixExecRes sandbox.ExecResult
@@ -240,7 +262,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 							},
 						}
 						setStatus(StatusFailed)
-						if opts.FailFast {
+						if opts.FailFast && !opts.ForceFull {
 							cancel()
 						}
 						return
@@ -262,7 +284,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 							},
 						}
 						setStatus(StatusFailed)
-						if opts.FailFast {
+						if opts.FailFast && !opts.ForceFull {
 							cancel()
 						}
 						return
@@ -295,7 +317,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						}
 					}
 					filteredOut := 0
-					if opts.ChangedLinesOnly && isLinterCheck(plan.cfg) && len(hunkRanges) > 0 && len(failures) > 0 {
+					if opts.ChangedLinesOnly && !opts.ForceFull && isLinterCheck(plan.cfg) && len(hunkRanges) > 0 && len(failures) > 0 {
 						var kept []Failure
 						for _, f := range failures {
 							repoRel := f.File
@@ -359,13 +381,42 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						Failures:       failures,
 					}
 					setStatus(StatusFailed)
-					if opts.FailFast {
+					if opts.FailFast && !opts.ForceFull {
 						cancel()
 					}
 				}(p)
 			}
 			wg.Wait()
 		}
+	}
+
+	// Record the scope that actually ran, including checks stopped before execution.
+	for i, plan := range plans {
+		result := &results[i]
+		if result.Status == StatusSkipped {
+			result.Scope = ScopeSkipped
+			result.ScopeReason = result.SkipReason
+		} else if plan.resolved.FullSuite {
+			result.Scope = ScopeFull
+			result.ScopeReason = plan.resolved.FullSuiteReason
+		} else {
+			result.Scope = ScopeTargeted
+		}
+	}
+	if len(selected) != len(cfg.Checks) {
+		selectedResults := make(map[string]CheckResult, len(results))
+		for _, result := range results {
+			selectedResults[strings.ToLower(result.Name)] = result
+		}
+		allResults := make([]CheckResult, 0, len(cfg.Checks))
+		for _, check := range cfg.Checks {
+			if result, ok := selectedResults[strings.ToLower(check.Name)]; ok {
+				allResults = append(allResults, result)
+			} else {
+				allResults = append(allResults, CheckResult{Name: check.Name, Status: StatusSkipped, Scope: ScopeSkipped, WorkingDir: check.WorkingDir, SkipReason: "excluded by --only", ScopeReason: "excluded by --only"})
+			}
+		}
+		results = allResults
 	}
 
 	var summary Summary
@@ -425,7 +476,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 		}
 	}
 
-	if !opts.NoCache && !opts.Fix && memoKey != "" && anyActive {
+	if !opts.NoCache && !opts.Fix && !opts.ForceFull && memoKey != "" && anyActive {
 		memoReport := *report
 		memoReport.Checks = results
 		SaveMemo(memoKey, &memoReport)
