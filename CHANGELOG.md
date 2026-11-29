@@ -5,6 +5,13 @@ All notable changes to `quench` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-11-29
+
+### Fixed
+- **Windows `--local` env prefixes**: Commands like `CGO_ENABLED=1 go test -race ./...` now run on Windows; leading literal `NAME=value` assignments are applied to the process environment (values with shell syntax are left to the shell).
+- **Audit noise from missing tools**: Failures with no parsed test failures that match tool-missing signatures (exit 127/9009, "not recognized", `sh: … not found`, missing `node_modules/.bin`, `-race requires cgo`, missing `pytest`) are marked `environmental` (`[ENV]` with a hint) and reported as `env_failures` instead of false negatives. Exit codes are unchanged.
+- **Audit `narrow_reason`** is always present on false-negative findings.
+
 ## [0.6.0] - 2026-11-29
 
 This is the first architecture-level release after the 0.1.x series. Versions `v0.2.0`–`v0.5.3` were early tags that remain retracted and are recorded in the Go checksum database, so they cannot be reused; the series continues at `v0.6.0`.
@@ -117,6 +124,7 @@ Initial public alpha release of `quench` — a single-binary Go CLI and native `
   - Commands: `init`, `run`, `watch`, `warm`, `hook`, `bench`, `doctor`, and `mcp` (`install --client claude|codex|cursor|opencode`).
   - MCP tools (`verify_changes`, `sandbox_status`, `sandbox_reset`) confined to the startup workspace root by default (additional roots require explicit `--allow-dir` or `QUENCH_MCP_ALLOW_DIRS`).
 
+[0.6.1]: https://github.com/akhanatoon/quench/releases/tag/v0.6.1
 [0.6.0]: https://github.com/akhanatoon/quench/releases/tag/v0.6.0
 [0.1.7]: https://github.com/akhanatoon/quench/releases/tag/v0.1.7
 [0.1.6]: https://github.com/akhanatoon/quench/releases/tag/v0.1.6
