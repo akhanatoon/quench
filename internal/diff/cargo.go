@@ -13,9 +13,15 @@ type cargoCrate struct {
 	Name, Dir string
 	Deps      []string
 }
-type cargoWorkspace struct{ Crates []cargoCrate }
+type cargoWorkspace struct {
+	Crates []cargoCrate
+	// FullReason, when set, means the manifests use a construct that cannot be
+	// mapped safely; any non-doc change must run the full suite.
+	FullReason string
+}
 type cargoDep struct {
 	path      string
+	pkg       string // `package = "..."` rename target, empty when the alias is the package name
 	workspace bool
 }
 type cargoManifest struct {
@@ -23,6 +29,8 @@ type cargoManifest struct {
 	name             string
 	members, exclude []string
 	deps             map[string]cargoDep
+	patches          map[string]string // patched dependency name -> root-relative path
+	patchUnparsed    bool
 }
 
 var cargoFieldRE = regexp.MustCompile(`(?:^|[,\s{])(?:"([^"]+)"|'([^']+)'|([\w-]+))\s*=\s*("[^"\\]*"|'[^'\\]*'|true|false)`)
@@ -68,8 +76,67 @@ func cargoDepSection(s string) (string, bool) {
 	}
 	return "", false
 }
+
+// cargoDottedKey splits an unquoted dotted TOML key ("alias.path") into name and field.
+func cargoDottedKey(k string) (string, string) {
+	if k != "" && (k[0] == '"' || k[0] == '\'') {
+		if end := strings.IndexByte(k[1:], k[0]); end >= 0 {
+			if rest := strings.TrimSpace(k[end+2:]); strings.HasPrefix(rest, ".") {
+				return k[1 : end+1], strings.TrimSpace(rest[1:])
+			}
+		}
+	} else {
+		if i := strings.LastIndex(k, "."); i >= 0 {
+			return cargoUnquote(strings.TrimSpace(k[:i])), strings.TrimSpace(k[i+1:])
+		}
+	}
+	return cargoUnquote(k), ""
+}
+
+// consumePatch records [patch.<registry>] entries that point at local paths.
+// Anything it cannot interpret sets patchUnparsed so callers can over-select.
+func consumePatch(m *cargoManifest, section, k, v string) {
+	rest := strings.TrimPrefix(strings.TrimPrefix(section, "patch"), ".")
+	if rest == "" {
+		m.patchUnparsed = true
+		return
+	}
+	// Strip the registry name (possibly a quoted URL) to see whether a crate sub-table follows.
+	after := ""
+	if rest[0] == '"' || rest[0] == '\'' {
+		end := strings.IndexByte(rest[1:], rest[0])
+		if end < 0 {
+			m.patchUnparsed = true
+			return
+		}
+		after = rest[end+2:]
+	} else if i := strings.Index(rest, "."); i >= 0 {
+		after = rest[i:]
+	}
+	if after != "" {
+		if !strings.HasPrefix(after, ".") {
+			m.patchUnparsed = true
+			return
+		}
+		if k == "path" {
+			m.patches[cargoUnquote(strings.TrimSpace(after[1:]))] = cargoUnquote(v)
+		}
+		return
+	}
+	key, field := cargoDottedKey(k)
+	switch {
+	case field == "path":
+		m.patches[key] = cargoUnquote(v)
+	case field != "":
+	case cargoFields(v)["path"] != "":
+		m.patches[key] = cargoFields(v)["path"]
+	case !strings.Contains(v, "="):
+		m.patchUnparsed = true
+	}
+}
+
 func readCargoManifest(filename string) cargoManifest {
-	m := cargoManifest{deps: map[string]cargoDep{}}
+	m := cargoManifest{deps: map[string]cargoDep{}, patches: map[string]string{}}
 	data, err := os.ReadFile(filename)
 	if err != nil {
 		return m
@@ -94,15 +161,34 @@ func readCargoManifest(filename string) cargoManifest {
 			return
 		}
 		if section == "workspace.dependencies" {
-			fields := cargoFields(v)
-			m.deps["workspace:"+cargoUnquote(k)] = cargoDep{path: fields["path"]}
+			key, field := cargoDottedKey(k)
+			d := m.deps["workspace:"+key]
+			if field == "path" {
+				d.path = cargoUnquote(v)
+			} else if field == "package" {
+				d.pkg = cargoUnquote(v)
+			} else if field == "" {
+				f := cargoFields(v)
+				d.path = f["path"]
+				d.pkg = f["package"]
+			}
+			m.deps["workspace:"+key] = d
+			return
+		}
+		if section == "patch" || strings.HasPrefix(section, "patch.") {
+			consumePatch(&m, section, k, v)
 			return
 		}
 		if strings.HasPrefix(section, "workspace.dependencies.") {
 			alias := cargoUnquote(strings.TrimSpace(strings.TrimPrefix(section, "workspace.dependencies.")))
-			if k == "path" {
-				m.deps["workspace:"+alias] = cargoDep{path: cargoUnquote(v)}
+			d := m.deps["workspace:"+alias]
+			switch k {
+			case "path":
+				d.path = cargoUnquote(v)
+			case "package":
+				d.pkg = cargoUnquote(v)
 			}
+			m.deps["workspace:"+alias] = d
 			return
 		}
 		sub, ok := cargoDepSection(section)
@@ -114,6 +200,8 @@ func readCargoManifest(filename string) cargoManifest {
 			switch k {
 			case "path":
 				d.path = cargoUnquote(v)
+			case "package":
+				d.pkg = cargoUnquote(v)
 			case "workspace":
 				d.workspace = strings.TrimSpace(v) == "true"
 			}
@@ -121,21 +209,21 @@ func readCargoManifest(filename string) cargoManifest {
 			return
 		}
 		// Dotted dependency keys and inline tables use the same representation.
-		key := cargoUnquote(k)
-		field := ""
-		if i := strings.LastIndex(k, "."); i >= 0 {
-			key = cargoUnquote(strings.TrimSpace(k[:i]))
-			field = strings.TrimSpace(k[i+1:])
-		}
+		key, field := cargoDottedKey(k)
 		d := m.deps[key]
 		fields := cargoFields(v)
 		if field == "path" {
 			d.path = cargoUnquote(v)
+		} else if field == "package" {
+			d.pkg = cargoUnquote(v)
 		} else if field == "workspace" {
 			d.workspace = strings.TrimSpace(v) == "true"
 		} else {
 			if fields["path"] != "" {
 				d.path = fields["path"]
+			}
+			if fields["package"] != "" {
+				d.pkg = fields["package"]
 			}
 			if fields["workspace"] == "true" {
 				d.workspace = true
@@ -182,8 +270,17 @@ func loadCargoWorkspace(workDir string) *cargoWorkspace {
 		return nil
 	}
 	ws := &cargoWorkspace{}
+	if root.patchUnparsed {
+		ws.FullReason = "unparsed [patch] section in Cargo.toml"
+	}
 	excluded := map[string]bool{}
+	tooDeep := false
 	expand := func(pattern string) []string {
+		if strings.Contains(pattern, "**") {
+			out, truncated := cargoDoublestar(workDir, pattern)
+			tooDeep = tooDeep || truncated
+			return out
+		}
 		matches, _ := filepath.Glob(filepath.Join(workDir, filepath.FromSlash(pattern)))
 		if len(matches) == 0 && !strings.ContainsAny(pattern, "*?[") {
 			matches = []string{filepath.Join(workDir, filepath.FromSlash(pattern))}
@@ -212,6 +309,9 @@ func loadCargoWorkspace(workDir string) *cargoWorkspace {
 				}
 			}
 		}
+	}
+	if tooDeep && ws.FullReason == "" {
+		ws.FullReason = "workspace glob too deep"
 	}
 	manifests := map[string]cargoManifest{}
 	var sorted []string
@@ -242,9 +342,13 @@ func loadCargoWorkspace(workDir string) *cargoWorkspace {
 			base := c.Dir
 			if d.workspace {
 				d = root.deps["workspace:"+key]
-				if d.path == "" && byName[key] && key != c.Name && !seen[key] {
-					seen[key] = true
-					c.Deps = append(c.Deps, key)
+				pkgName := key
+				if d.pkg != "" {
+					pkgName = d.pkg
+				}
+				if d.path == "" && byName[pkgName] && pkgName != c.Name && !seen[pkgName] {
+					seen[pkgName] = true
+					c.Deps = append(c.Deps, pkgName)
 				}
 				base = "."
 			}
@@ -253,6 +357,28 @@ func loadCargoWorkspace(workDir string) *cargoWorkspace {
 			}
 			dir := path.Clean(path.Join(base, filepath.ToSlash(d.path)))
 			if name := byDir[dir]; name != "" && name != c.Name && !seen[name] {
+				seen[name] = true
+				c.Deps = append(c.Deps, name)
+			}
+		}
+		// [patch.*] redirects a registry dependency to a local member.
+		for key, d := range manifests[c.Dir].deps {
+			if strings.HasPrefix(key, "workspace:") {
+				continue
+			}
+			// Patches name the package, not the local alias of a renamed dependency.
+			pkgName := key
+			if d.workspace {
+				d = root.deps["workspace:"+key]
+			}
+			if d.pkg != "" {
+				pkgName = d.pkg
+			}
+			p, ok := root.patches[pkgName]
+			if !ok {
+				continue
+			}
+			if name := byDir[path.Clean(filepath.ToSlash(p))]; name != "" && name != c.Name && !seen[name] {
 				seen[name] = true
 				c.Deps = append(c.Deps, name)
 			}
@@ -266,7 +392,7 @@ func (w *cargoWorkspace) crateOf(fileRel string) *cargoCrate {
 	var best *cargoCrate
 	for i := range w.Crates {
 		c := &w.Crates[i]
-		if c.Dir == "." || fileRel == c.Dir || strings.HasPrefix(fileRel, c.Dir+"/") {
+		if (c.Dir == "." && cargoRootOwns(fileRel)) || (c.Dir != "." && (fileRel == c.Dir || strings.HasPrefix(fileRel, c.Dir+"/"))) {
 			if best == nil || len(c.Dir) > len(best.Dir) {
 				best = c
 			}
@@ -300,4 +426,78 @@ func (w *cargoWorkspace) transitiveDependents(names []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// cargoRootOwns reports whether a root-package crate owns the path; other files
+// below the workspace root belong to no member.
+func cargoRootOwns(fileRel string) bool {
+	if fileRel == "build.rs" || fileRel == "Cargo.toml" {
+		return true
+	}
+	if i := strings.Index(fileRel, "/"); i >= 0 {
+		switch fileRel[:i] {
+		case "src", "tests", "benches", "examples":
+			return true
+		}
+		return false
+	}
+	// Root READMEs are commonly pulled in with include_str!/#![doc = ...].
+	return strings.HasPrefix(strings.ToUpper(fileRel), "README")
+}
+
+var cargoGlobMaxDepth = 8
+
+// cargoDoublestar expands a pattern containing "**" (zero or more directories)
+// by walking workDir. It returns absolute directory paths, and true when the
+// depth limit cut off directories that were not examined.
+func cargoDoublestar(workDir, pattern string) ([]string, bool) {
+	segs := strings.Split(path.Clean(filepath.ToSlash(pattern)), "/")
+	var out []string
+	truncated := false
+	var walk func(rel string, depth int)
+	walk = func(rel string, depth int) {
+		var relSegs []string
+		if rel != "" {
+			relSegs = strings.Split(rel, "/")
+		}
+		if cargoSegsMatch(segs, relSegs) {
+			out = append(out, filepath.Join(workDir, filepath.FromSlash(rel)))
+		}
+		entries, err := os.ReadDir(filepath.Join(workDir, filepath.FromSlash(rel)))
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if !e.IsDir() || name == "target" || name == "node_modules" || strings.HasPrefix(name, ".") {
+				continue
+			}
+			if depth >= cargoGlobMaxDepth {
+				truncated = true
+				return
+			}
+			walk(path.Join(rel, name), depth+1)
+		}
+	}
+	walk("", 0)
+	return out, truncated
+}
+
+func cargoSegsMatch(pat, segs []string) bool {
+	if len(pat) == 0 {
+		return len(segs) == 0
+	}
+	if pat[0] == "**" {
+		for i := 0; i <= len(segs); i++ {
+			if cargoSegsMatch(pat[1:], segs[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(segs) == 0 {
+		return false
+	}
+	ok, err := path.Match(pat[0], segs[0])
+	return err == nil && ok && cargoSegsMatch(pat[1:], segs[1:])
 }

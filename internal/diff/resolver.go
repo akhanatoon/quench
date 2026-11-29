@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -43,6 +44,11 @@ var stackCriticalFiles = map[config.StackType]map[string]bool{
 		"rust-toolchain.toml": true,
 		".cargo/config":       true,
 		".cargo/config.toml":  true,
+		"clippy.toml":         true,
+		".clippy.toml":        true,
+		"rustfmt.toml":        true,
+		".rustfmt.toml":       true,
+		"deny.toml":           true,
 	},
 	config.StackNode: {
 		"package.json":        true,
@@ -283,6 +289,20 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 		}
 	}
 
+	if effectiveStack == config.StackGo && goCheckCoversGo(check) {
+		for _, f := range append(append([]string(nil), scopedFiles...), scopedDeleted...) {
+			if goNonGoSource(f) {
+				return ResolvedCheck{
+					Command:         expandFullSuiteCommand(workDir, check.Command),
+					WorkingDir:      check.WorkingDir,
+					FullSuite:       true,
+					FullSuiteReason: "non-Go source changed: " + f,
+					MatchedFiles:    matched,
+				}
+			}
+		}
+	}
+
 	var deletedConftests []string
 	if effectiveStack == config.StackPython {
 		srcRoots := pythonSrcRoots(workDir)
@@ -467,15 +487,26 @@ func ResolveWithDeleted(repoDir string, stack config.StackType, check config.Che
 func resolveChangedCrates(workDir string, check config.CheckConfig, changed, deleted []string) ResolvedCheck {
 	// Any file under a workspace member maps to that crate (data files used via
 	// include_str!, test fixtures, .proto/.sql, doc-test .md). Files outside every
-	// member only matter when Rust-related (.rs, Cargo.toml); other root-level files
-	// (README.md, .github/**, docs/**) are irrelevant. Critical files still force a full run.
+	// member are relevant unless they are docs/CI (README.md, .github/**, docs/**);
+	// shared inputs such as .sql/.proto/config files force a full run. Critical files
+	// still force a full run.
 	// This runs before the generic extension filter, so detectRust's Extensions never drop them.
 	workspace := loadCargoWorkspace(workDir)
+	critical := func(f string) bool {
+		return globalCriticalFiles[f] || globalCriticalFiles[path.Base(f)] || stackCriticalFiles[config.StackRust][f]
+	}
+	var included map[string]bool
+	referenced := func(f string) bool {
+		if included == nil {
+			included = cargoIncludedBasenames(workDir, workspace)
+		}
+		return included[path.Base(f)]
+	}
 	relevant := func(files []string) []string {
 		var out []string
 		for _, f := range files {
 			if strings.HasSuffix(strings.ToLower(f), ".rs") || path.Base(f) == "Cargo.toml" ||
-				(workspace != nil && workspace.crateOf(f) != nil) {
+				(workspace != nil && (workspace.crateOf(f) != nil || !(critical(f) || (cargoDocOrCIFile(f) && !referenced(f))))) {
 				out = append(out, f)
 			}
 		}
@@ -484,11 +515,6 @@ func resolveChangedCrates(workDir string, check config.CheckConfig, changed, del
 	matched := relevant(changed)
 	full := func(reason string) ResolvedCheck {
 		return ResolvedCheck{Command: expandFullSuiteCommand(workDir, check.Command), WorkingDir: check.WorkingDir, FullSuite: true, FullSuiteReason: reason, MatchedFiles: matched}
-	}
-	critical := func(f string) bool {
-		return globalCriticalFiles[f] || globalCriticalFiles[path.Base(f)] ||
-			f == "Cargo.toml" || f == "Cargo.lock" || f == "rust-toolchain" ||
-			f == "rust-toolchain.toml" || f == ".cargo/config" || f == ".cargo/config.toml"
 	}
 	for _, f := range changed {
 		if critical(f) {
@@ -507,10 +533,16 @@ func resolveChangedCrates(workDir string, check config.CheckConfig, changed, del
 	if workspace == nil {
 		return full("single crate (no cargo workspace)")
 	}
+	if workspace.FullReason != "" {
+		return full(workspace.FullReason)
+	}
 	var names []string
 	for _, f := range all {
 		crate := workspace.crateOf(f)
 		if crate == nil {
+			if cargoDocOrCIFile(f) {
+				return full("shared file changed: " + f)
+			}
 			return full("file outside workspace members: " + f)
 		}
 		names = append(names, crate.Name)
@@ -537,6 +569,79 @@ func resolveChangedCrates(workDir string, check config.CheckConfig, changed, del
 	cmd := strings.ReplaceAll(check.Command, "{{crates}}", strings.Join(args, " "))
 	cmd = replacePlaceholders(cmd, quoteArgs(matched), "./...", ".")
 	return ResolvedCheck{Command: cmd, WorkingDir: check.WorkingDir, MatchedFiles: matched, TargetPackages: names}
+}
+
+var cargoIncludeRE = regexp.MustCompile(`\binclude(?:_str|_bytes)?\s*!\s*\(([^)]*)\)`)
+
+// cargoIncludedBasenames collects the basenames of files named by include!,
+// include_str! or include_bytes! in the .rs files of the workspace members.
+func cargoIncludedBasenames(workDir string, ws *cargoWorkspace) map[string]bool {
+	out := map[string]bool{}
+	if ws == nil {
+		return out
+	}
+	scanned := map[string]bool{}
+	for _, c := range ws.Crates {
+		root := filepath.Join(workDir, filepath.FromSlash(c.Dir))
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if n := d.Name(); n == "target" || n == "node_modules" || n == ".git" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if scanned[p] || !strings.HasSuffix(d.Name(), ".rs") {
+				return nil
+			}
+			scanned[p] = true
+			data, rerr := os.ReadFile(p)
+			if rerr != nil {
+				return nil
+			}
+			for _, m := range cargoIncludeRE.FindAllStringSubmatch(string(data), -1) {
+				for _, lit := range cargoStrings(m[1]) {
+					out[path.Base(strings.ReplaceAll(lit, `\`, "/"))] = true
+				}
+			}
+			return nil
+		})
+	}
+	return out
+}
+
+// cargoDocOrCIFile reports files that cannot influence a Rust build or test.
+func cargoDocOrCIFile(f string) bool {
+	f = path.Clean(f)
+	base := path.Base(f)
+	return strings.HasSuffix(strings.ToLower(base), ".md") || strings.HasPrefix(f, "docs/") ||
+		strings.HasPrefix(f, ".github/") || strings.HasPrefix(base, "LICENSE") ||
+		base == ".gitignore" || base == ".editorconfig"
+}
+
+// goCheckCoversGo reports whether the check's extension filter includes Go files.
+func goCheckCoversGo(check config.CheckConfig) bool {
+	if len(check.Extensions) == 0 {
+		return true
+	}
+	for _, e := range check.Extensions {
+		if strings.EqualFold(strings.TrimPrefix(e, "."), "go") {
+			return true
+		}
+	}
+	return false
+}
+
+// goNonGoSource matches cgo/assembly inputs that change Go builds without being .go files.
+func goNonGoSource(f string) bool {
+	switch path.Ext(f) {
+	case ".c", ".h", ".cc", ".cpp", ".s", ".S", ".syso", ".m",
+		".cxx", ".sx", ".hh", ".hpp", ".hxx", ".f", ".F", ".for", ".f90", ".swig", ".swigcxx":
+		return true
+	}
+	return false
 }
 
 func filterToWorkingDir(files []string, workingDir string) []string {
