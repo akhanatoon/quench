@@ -5,6 +5,19 @@ All notable changes to `quench` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.6] - 2026-11-29
+
+### Added
+- **Node/TS workspace package graph**: Workspaces are discovered from `package.json` `workspaces` and `pnpm-workspace.yaml` (full glob support: mid-path `*`, `**`, braces, negations). Bare imports of workspace packages (`@scope/pkg`, `@scope/pkg/sub`) resolve to package sources, and a change in a dependency package now selects the checks of every dependent package instead of being skipped.
+- **Check `kind` (`test`, `lint`, `typecheck`, `build`)**: Explicit check intent replaces the check-name heuristic for reverse-importer test expansion; checks without `kind` keep the legacy behaviour. Type-check/build checks run full on dependency changes; test checks run the dependent package's importers.
+- **tsconfig `extends` chains**: Path aliases are inherited through relative `extends` (string or array), with `baseUrl` resolved against the declaring file.
+- **Rust cargo workspaces (`scope: changed_crates`, `{{crates}}`)**: Workspace repos run `cargo check`/`cargo test` only for the changed crates plus their transitive workspace dependents (`-p` per crate), parsed from `Cargo.toml` without requiring `cargo` on the host. Any file inside a member crate maps to that crate.
+- **Go `go.work`**: Reverse importers are discovered across all modules listed in `go.work`.
+
+### Changed
+- **Critical files**: Root-level Node tool configs (`eslint.config.*`, `vitest.config.*`, `jest.config.*`, `turbo.json`, `nx.json`, `.npmrc`, `tsconfig*.json`), package-local `tsconfig`/`jsconfig` files, `rust-toolchain(.toml)` and `.cargo/config(.toml)` trigger full suites for the affected checks.
+- **Related-tests commands** (`vitest related`, `--findRelatedTests`) run the full suite when a workspace dependency changed.
+
 ## [0.1.5] - 2026-11-29
 
 ### Added
@@ -76,6 +89,7 @@ Initial public alpha release of `quench` — a single-binary Go CLI and native `
   - Commands: `init`, `run`, `watch`, `warm`, `hook`, `bench`, `doctor`, and `mcp` (`install --client claude|codex|cursor|opencode`).
   - MCP tools (`verify_changes`, `sandbox_status`, `sandbox_reset`) confined to the startup workspace root by default (additional roots require explicit `--allow-dir` or `QUENCH_MCP_ALLOW_DIRS`).
 
+[0.1.6]: https://github.com/akhanatoon/quench/releases/tag/v0.1.6
 [0.1.5]: https://github.com/akhanatoon/quench/releases/tag/v0.1.5
 [0.1.4]: https://github.com/akhanatoon/quench/releases/tag/v0.1.4
 [0.1.3]: https://github.com/akhanatoon/quench/releases/tag/v0.1.3
