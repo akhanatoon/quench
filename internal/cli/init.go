@@ -3,9 +3,11 @@ package cli
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 
 	"github.com/akhanatoon/quench/internal/config"
+	"github.com/akhanatoon/quench/internal/parser"
 	"github.com/spf13/cobra"
 )
 
@@ -68,6 +70,15 @@ func newInitCmd() *cobra.Command {
 				return fmt.Errorf("write %s: %w", outPath, err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Created %s (detected stack: %s, image: %s)\n", outPath, cfg.Stack, cfg.Sandbox.Image)
+			for _, ch := range cfg.Checks {
+				prog := parser.FirstProgram(ch.Command)
+				if prog == "" {
+					continue
+				}
+				if _, lookErr := exec.LookPath(prog); lookErr != nil {
+					fmt.Fprintf(cmd.OutOrStdout(), "warning: check %q needs %q, not found on PATH (fine if you use the Docker sandbox)\n", ch.Name, prog)
+				}
+			}
 			return nil
 		},
 	}

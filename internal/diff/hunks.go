@@ -65,7 +65,7 @@ func ChangedLineRanges(ctx context.Context, repoDir string, baseRef string) (map
 
 	// 4. Untracked non-ignored files: treat all lines as changed
 	if lines, err := gitLines(ctx, absDir, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard"); err == nil {
-		for _, raw := range lines {
+		for _, raw := range filterUntrackedQuenchConfig(ctx, absDir, lines) {
 			rel := normalizeRelPath(raw)
 			if rel == "" {
 				continue
