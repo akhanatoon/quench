@@ -1,0 +1,8 @@
+bun test v1.1.30 (deadbeef)
+
+test/math.test.ts:
+(pass) math > adds [0.42ms]
+
+ 1 pass
+ 0 fail
+Ran 1 tests across 1 files. [10.00ms]

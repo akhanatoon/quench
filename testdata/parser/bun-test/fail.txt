@@ -1,0 +1,28 @@
+bun test v1.1.30 (deadbeef)
+
+test/math.test.ts:
+ 5 |   expect(add(1, 2)).toBe(4);
+                         ^
+error: expect(received).toBe(expected)
+
+Expected: 4
+Received: 3
+
+      at <anonymous> (/workspace/test/math.test.ts:5:23)
+(fail) math > adds [0.42ms]
+(pass) math > multiplies [0.05ms]
+
+test/parse.test.ts:
+12 |   expect(() => parse("")).toThrow();
+                              ^
+error: expect(received).toThrow()
+
+Received function did not throw
+
+      at <anonymous> (/workspace/test/parse.test.ts:12:27)
+(fail) parse > rejects empty input [1.10ms]
+
+ 1 pass
+ 2 fail
+ 3 expect() calls
+Ran 3 tests across 2 files. [25.00ms]

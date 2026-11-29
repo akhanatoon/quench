@@ -1,0 +1,29 @@
+
+  × eslint(no-debugger): `debugger` statement is not allowed
+   ╭─[src/app.js:2:3]
+ 1 │ function run() {
+ 2 │   debugger;
+   ·   ─────────
+ 3 │ }
+   ╰────
+  help: Delete this code.
+
+  ⚠ eslint(no-unused-vars): Variable 'x' is declared but never used.
+   ╭─[src/app.js:5:7]
+ 4 │ 
+ 5 │ const x = 1;
+   ·       ─
+   ╰────
+  help: Consider removing this declaration.
+
+  × eslint(eqeqeq): Expected === and instead saw ==
+   ╭─[src/lib/util.ts:10:9]
+ 9 │ export function eq(a, b) {
+10 │   return a == b;
+   ·            ──
+11 │ }
+   ╰────
+  help: Prefer === to ==
+
+Found 1 warning and 2 errors.
+Finished in 4ms on 3 files with 90 rules using 8 threads.

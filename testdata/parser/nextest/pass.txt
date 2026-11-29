@@ -1,0 +1,4 @@
+    Starting 2 tests across 1 binary
+        PASS [   0.003s] mycrate tests::adds
+        PASS [   0.002s] mycrate tests::subs
+     Summary [   0.006s] 2 tests run: 2 passed, 0 skipped

@@ -1,0 +1,31 @@
+src/index.ts:3:5 lint/suspicious/noDoubleEquals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Use === instead of ==.
+  
+    1 │ const a = 1;
+    2 │ const b = 2;
+  > 3 │ if (a == b) {
+      │     ^^
+    4 │   run();
+    5 │ }
+  
+  ℹ == is only allowed when comparing against null.
+  
+
+src/util.ts:3:1 lint/style/noVar ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  × Use let or const instead of var.
+  
+  > 3 │ var y = 2;
+      │ ^^^
+
+src/util.ts:1:7 lint/correctness/noUnusedVariables  FIXABLE  ━━━━━━━━━━━━━━━━━━━━━
+
+  ⚠ This variable is unused.
+  
+  > 1 │ const x = 1;
+      │       ^
+
+Checked 3 files in 4ms. No fixes applied.
+Found 2 errors.
+Found 1 warning.

@@ -97,7 +97,7 @@ checks:
   - name: typecheck
     command: "npx tsc --noEmit"
     scope: project # project | changed_files | changed_packages | changed_crates | mapped_tests
-    parser: tsc    # auto | go-test | go-vet | tsc | eslint | vitest | ruff | pytest | generic
+    parser: tsc    # auto | go-test | go-vet | golangci-lint | tsc | eslint | biome | oxlint | vitest | jest | node-test | bun-test | ruff | mypy | pyright | pytest | nextest | rust-test | rust-cargo | junit-xml | generic
     timeout: 30s
   - name: lint
     command: "npx eslint {{files}}"
@@ -133,6 +133,20 @@ checks:
   5. **Temizlik (`gc`):** Son kullanım zamanı takip edilir; `quench warm gc` ile `idle_timeout` süresini aşan warm container'lar temizlenir.
 
 ### 3.4. Token-Dostu Parser & Çıktı Sözleşmesi (`internal/parser`)
+
+**Parser seçimi (`parser: auto` veya boş):** Açık `parser:` değeri her zaman kazanır. Aksi halde komut argv olarak çözümlenir (alt-string araması yapılmaz): komut `&&`, `||`, `;`, `|` ile segmentlere bölünür, her segment tırnaklara saygı göstererek tokenlara ayrılır; baştaki `FOO=bar` atamaları ve sarmalayıcılar (`npx`, `bunx`, `pnpm [exec|dlx]`, `yarn`, `npm exec --`, `uv run`, `poetry run`, `python -m`, `go run`, `time`) atılır; ilk kalan token'ın basename'i (`.exe`/`.cmd` hariç) ve ilk alt komutu tabloyla eşlenir. Bilinen bir araca eşlenen **son** segment kazanır (`npm ci && npx vitest run` → `vitest`); hiçbiri eşlenmezse `generic`. Örn. `/opt/tscripts/run.sh` → `generic`.
+
+| Komut | Parser |
+|---|---|
+| `go test` / `go vet` / `golangci-lint` | `go-test` / `go-vet` / `golangci-lint` |
+| `tsc`, `vue-tsc` / `eslint` | `tsc` / `eslint` |
+| `biome check\|lint\|ci` / `oxlint` | `biome` (`--reporter=json` veya metin) / `oxlint` (metin veya `--format json`) |
+| `vitest` / `jest` / `node --test` / `bun test` | `vitest` / `jest` / `node-test` (TAP) / `bun-test` |
+| `ruff` / `mypy` / `pyright`, `basedpyright` / `pytest` | `ruff` / `mypy` / `pyright` (`--outputjson` veya metin; yalnız `error`) / `pytest` |
+| `cargo nextest` / `cargo test` / `cargo check\|clippy\|build` | `nextest` / `rust-test` / `rust-cargo` |
+| `mvn`, `gradle`, `gradlew`, `dotnet test` | `junit-xml` |
+
+`junit-xml`: komut çıktısı XML içeriyorsa doğrudan o parse edilir; içermiyorsa proje dizininde `target/surefire-reports/TEST-*.xml`, `build/test-results/**/*.xml` ve `**/junit*.xml` raporları taranır (derinlik ≤ 6, `node_modules`/`.git` atlanır, yalnız son 10 dakikada değişen dosyalar). Tüm parser çıktıları aynı `FinalizeFailures` hattından (yol normalizasyonu, tekilleştirme, 10 hata sınırı) geçer.
 
 Geçen testlerin ham çıktıları yutulur; yalnızca özet ve kırılan noktalar döndürülür.
 

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="com.acme.CalcTest" time="0.045" tests="3" errors="1" skipped="0" failures="1">
+  <testcase name="adds" classname="com.acme.CalcTest" time="0.002"/>
+  <testcase name="subtracts" classname="com.acme.CalcTest" time="0.003">
+    <failure message="expected:&lt;2&gt; but was:&lt;1&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;2&gt; but was: &lt;1&gt;
+	at org.junit.jupiter.api.AssertionUtils.fail(AssertionUtils.java:55)
+	at com.acme.CalcTest.subtracts(CalcTest.java:21)
+</failure>
+  </testcase>
+  <testcase name="divides" classname="com.acme.CalcTest" time="0.001">
+    <error message="/ by zero" type="java.lang.ArithmeticException">java.lang.ArithmeticException: / by zero
+	at com.acme.Calc.divide(Calc.java:9)
+	at com.acme.CalcTest.divides(CalcTest.java:30)
+</error>
+  </testcase>
+</testsuite>
