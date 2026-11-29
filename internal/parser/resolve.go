@@ -97,6 +97,18 @@ func isEnvAssignment(tok string) bool {
 	return true
 }
 
+// FirstProgram returns the first program token after any leading environment assignments.
+func FirstProgram(command string) string {
+	for _, segment := range splitShellSegments(command) {
+		for _, token := range tokenizeSegment(segment) {
+			if !isEnvAssignment(token) {
+				return token
+			}
+		}
+	}
+	return ""
+}
+
 func toolBasename(tok string) string {
 	tok = strings.ReplaceAll(tok, "\\", "/")
 	if i := strings.LastIndexByte(tok, '/'); i >= 0 {

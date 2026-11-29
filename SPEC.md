@@ -312,3 +312,16 @@ dependency. To run such a check on dependency changes, use `kind: typecheck`, or
 leave `kind` empty and set `scope: project`. Build, typecheck, and other
 project/package scope checks run fully. Root package manifests, lockfiles,
 `pnpm-workspace.yaml`, and root Node tool configuration force full runs.
+
+### Local environment prefixes and audit environment failures
+
+Local commands accept leading `NAME=value` assignments, including quoted values.
+They override the check's `env` map and apply to the entire shell invocation. Only
+assignments at the beginning of the whole command are extracted; assignments after
+operators such as `&&` are left to the shell. Docker commands remain shell-native.
+
+Failed checks matching the supported missing-tool or dependency signatures are marked
+`environmental` and shown as `[ENV]` with a hint. They still fail the run. Audit
+collects environmental full-run failures in sorted `env_failures` instead of counting
+them as false negatives; history and stats record their count. Audit findings always
+include `narrow_reason`, including when a check was absent from the narrow run.

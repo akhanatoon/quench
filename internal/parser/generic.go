@@ -8,7 +8,7 @@ import (
 
 var genericFileLineRe = regexp.MustCompile(`^([a-zA-Z0-9_./\\-]+\.[a-zA-Z0-9]+):(\d+)(?::(\d+))?:\s*(.+)$`)
 
-func parseGeneric(output string) []Failure {
+func parseGeneric(output string) (failures, fallback []Failure) {
 	var structured []Failure
 	var tailLines []string
 
@@ -33,10 +33,10 @@ func parseGeneric(output string) []Failure {
 	}
 
 	if len(structured) > 0 {
-		return structured
+		return structured, nil
 	}
 	if len(tailLines) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	start := 0
@@ -44,7 +44,7 @@ func parseGeneric(output string) []Failure {
 		start = len(tailLines) - 5
 	}
 	excerpt := strings.Join(tailLines[start:], " | ")
-	return []Failure{
+	return nil, []Failure{
 		{
 			Message:    tailLines[len(tailLines)-1],
 			RawExcerpt: excerpt,

@@ -9,7 +9,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/akhanatoon/quench/internal/config"
 )
@@ -44,6 +47,18 @@ func (l *LocalSandbox) ExecWithEnv(ctx context.Context, workingDir string, _ str
 	}
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+
+	inline, command := SplitLeadingEnv(command)
+	if len(inline) > 0 {
+		mergedEnv := make(map[string]string, len(env)+len(inline))
+		for k, v := range env {
+			mergedEnv[k] = v
+		}
+		for k, v := range inline {
+			mergedEnv[k] = v
+		}
+		env = mergedEnv
+	}
 
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -129,4 +144,73 @@ type multiWriter struct {
 func (m *multiWriter) Write(p []byte) (int, error) {
 	_, _ = m.a.Write(p)
 	return m.b.Write(p)
+}
+
+// SplitLeadingEnv extracts simple leading assignments for Windows commands.
+func SplitLeadingEnv(command string) (map[string]string, string) {
+	return splitLeadingEnv(command, runtime.GOOS)
+}
+
+func splitLeadingEnv(command, goos string) (map[string]string, string) {
+	if goos != "windows" {
+		return nil, command
+	}
+	var vars map[string]string
+	rest := strings.TrimSpace(command)
+	for len(rest) > 0 {
+		i := 0
+		for i < len(rest) && (rest[i] == '_' || rest[i] >= 'A' && rest[i] <= 'Z' || rest[i] >= 'a' && rest[i] <= 'z' || i > 0 && rest[i] >= '0' && rest[i] <= '9') {
+			i++
+		}
+		if i == 0 || i >= len(rest) || rest[i] != '=' {
+			break
+		}
+		name := rest[:i]
+		i++
+		start := i
+		value := ""
+		if i < len(rest) && (rest[i] == '\'' || rest[i] == '"') {
+			quote := rest[i]
+			i++
+			start = i
+			for i < len(rest) && rest[i] != quote {
+				if quote == '"' && strings.ContainsRune("$`\\", rune(rest[i])) {
+					return nil, command
+				}
+				i++
+			}
+			if i == len(rest) {
+				return nil, command
+			}
+			value = rest[start:i]
+			i++
+		} else {
+			for i < len(rest) {
+				r, size := utf8.DecodeRuneInString(rest[i:])
+				if unicode.IsSpace(r) {
+					break
+				}
+				if strings.ContainsRune("&|;<>()$`\\'\"", r) {
+					return nil, command
+				}
+				i += size
+			}
+			value = rest[start:i]
+		}
+		if i < len(rest) {
+			r, _ := utf8.DecodeRuneInString(rest[i:])
+			if !unicode.IsSpace(r) {
+				return nil, command
+			}
+		}
+		if vars == nil {
+			vars = make(map[string]string)
+		}
+		vars[name] = value
+		rest = strings.TrimSpace(rest[i:])
+	}
+	if len(vars) == 0 || len(rest) == 0 || strings.ContainsRune("&|;<>)", rune(rest[0])) {
+		return nil, command
+	}
+	return vars, rest
 }

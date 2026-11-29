@@ -16,22 +16,24 @@ const (
 )
 
 type CheckResult struct {
-	Name           string    `json:"name"`
-	Status         string    `json:"status"`
-	Scope          string    `json:"scope,omitempty"`
-	ScopeReason    string    `json:"scope_reason,omitempty"`
-	Fixed          bool      `json:"fixed,omitempty"`
-	WorkingDir     string    `json:"working_dir,omitempty"`
-	DurationMs     int64     `json:"duration_ms"`
-	Command        string    `json:"command,omitempty"`
-	SkipReason     string    `json:"skip_reason,omitempty"`
-	FilteredOut    int       `json:"filtered_out,omitempty"`
-	TruncatedCount int       `json:"truncated_count,omitempty"`
-	Failures       []Failure `json:"failures,omitempty"`
-	Flaky          bool      `json:"flaky,omitempty"`
-	Attempts       int       `json:"attempts,omitempty"`
-	FlakyFailures  []Failure `json:"flaky_failures,omitempty"`
-	FlakyTruncated int       `json:"flaky_truncated,omitempty"`
+	Name              string    `json:"name"`
+	Status            string    `json:"status"`
+	Environmental     bool      `json:"environmental,omitempty"`
+	EnvironmentalHint string    `json:"environmental_hint,omitempty"`
+	Scope             string    `json:"scope,omitempty"`
+	ScopeReason       string    `json:"scope_reason,omitempty"`
+	Fixed             bool      `json:"fixed,omitempty"`
+	WorkingDir        string    `json:"working_dir,omitempty"`
+	DurationMs        int64     `json:"duration_ms"`
+	Command           string    `json:"command,omitempty"`
+	SkipReason        string    `json:"skip_reason,omitempty"`
+	FilteredOut       int       `json:"filtered_out,omitempty"`
+	TruncatedCount    int       `json:"truncated_count,omitempty"`
+	Failures          []Failure `json:"failures,omitempty"`
+	Flaky             bool      `json:"flaky,omitempty"`
+	Attempts          int       `json:"attempts,omitempty"`
+	FlakyFailures     []Failure `json:"flaky_failures,omitempty"`
+	FlakyTruncated    int       `json:"flaky_truncated,omitempty"`
 }
 
 type Summary struct {

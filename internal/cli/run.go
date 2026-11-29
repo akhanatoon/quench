@@ -196,7 +196,18 @@ func printHumanReport(cmd *cobra.Command, r *runner.RunReport) {
 			if ch.Attempts > 1 {
 				attemptTag = fmt.Sprintf(" after %d attempts", ch.Attempts)
 			}
-			fmt.Fprintf(out, "  [FAIL] %-12s (%dms%s)%s\n", ch.Name, ch.DurationMs, attemptTag, fixTag)
+			badge := "FAIL"
+			if ch.Environmental {
+				badge = "ENV"
+			}
+			fmt.Fprintf(out, "  [%s] %-12s (%dms%s)%s\n", badge, ch.Name, ch.DurationMs, attemptTag, fixTag)
+			if ch.Environmental {
+				hint := ch.EnvironmentalHint
+				if hint == "" {
+					hint = runner.EnvironmentalHint(ch.Command, ch.Failures)
+				}
+				fmt.Fprintf(out, "         hint: %s\n", hint)
+			}
 			for _, f := range ch.Failures {
 				loc := f.File
 				if loc != "" && f.Line > 0 {
@@ -220,6 +231,9 @@ func printHumanReport(cmd *cobra.Command, r *runner.RunReport) {
 	}
 	if r.Audit != nil {
 		fmt.Fprintf(out, "audit: %d false negative(s) (full suite %s)\n", len(r.Audit.FalseNegatives), time.Duration(r.Audit.FullDurationMs)*time.Millisecond)
+		for _, name := range r.Audit.EnvFailures {
+			fmt.Fprintf(out, "  [ENV] %s (full suite)\n", name)
+		}
 		for _, finding := range r.Audit.FalseNegatives {
 			fmt.Fprintf(out, "  - %s (narrow: %s) %d missed failure(s)\n", finding.Check, finding.NarrowScope, len(finding.Fingerprints))
 		}
