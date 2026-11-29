@@ -23,13 +23,18 @@ type AuditFinding struct {
 	NarrowScope  string   `json:"narrow_scope"`
 	NarrowReason string   `json:"narrow_reason"`
 	Fingerprints []string `json:"fps"`
+	// BaselineUnverified marks a finding whose failure could not be compared
+	// against the baseline (no parsed fingerprints), so it stays a false negative.
+	BaselineUnverified bool `json:"baseline_unverified,omitempty"`
 }
 
 type AuditReport struct {
-	FullDurationMs int64          `json:"full_duration_ms"`
-	FullStatus     string         `json:"full_status"`
-	FalseNegatives []AuditFinding `json:"false_negatives"`
-	EnvFailures    []string       `json:"env_failures"`
+	FullDurationMs      int64          `json:"full_duration_ms"`
+	FullStatus          string         `json:"full_status"`
+	FalseNegatives      []AuditFinding `json:"false_negatives"`
+	EnvFailures         []string       `json:"env_failures"`
+	Baseline            string         `json:"baseline,omitempty"`
+	PreexistingFailures []AuditFinding `json:"preexisting_failures,omitempty"`
 }
 
 // CompareAudit reports failures detected by a full run that the narrow run missed.

@@ -476,6 +476,7 @@ func (s *Server) dispatchToolProgress(ctx context.Context, p callToolParams, onC
 			Fix              bool     `json:"fix"`
 			Compact          *bool    `json:"compact"`
 			Audit            bool     `json:"audit"`
+			AuditBaseline    *bool    `json:"audit_baseline"`
 		}
 		if len(p.Arguments) > 0 {
 			if err := json.Unmarshal(p.Arguments, &args); err != nil {
@@ -544,6 +545,26 @@ func (s *Server) dispatchToolProgress(ctx context.Context, p callToolParams, onC
 				return errorToolResult(fullErr.Error()), nil
 			}
 			report.Audit = runner.CompareAudit(report, full)
+			if len(report.Audit.FalseNegatives) > 0 {
+				switch {
+				case args.AuditBaseline != nil && !*args.AuditBaseline:
+					report.Audit.Baseline = "disabled"
+				case sb.ModeName() == config.ModeDocker:
+					report.Audit.Baseline = "skipped: docker sandbox (use --local)"
+				default:
+					runner.VerifyAuditBaseline(ctx, projDir, args.BaseRef, report.Audit, func(ctx context.Context, dir string, checks []string) (*runner.RunReport, error) {
+						local := sandbox.NewLocal(dir, cfg.Stack)
+						return runner.Run(ctx, cfg, local, runner.Options{
+							ProjectDir:      dir,
+							OnlyChecks:      checks,
+							ExactOnlyChecks: true,
+							ForceFull:       true,
+							NoCache:         true,
+							Fix:             false,
+						})
+					})
+				}
+			}
 		}
 		if ctx.Err() != nil {
 			// Cancelled mid-run: the report is partial; do not record or expose it.
@@ -834,6 +855,11 @@ func toolDefinitions() []map[string]any {
 						"type":        "boolean",
 						"default":     false,
 						"description": "Also run the full suite without memoization and report checks the diff-scoped run missed.",
+					},
+					"audit_baseline": map[string]any{
+						"type":        "boolean",
+						"default":     true,
+						"description": "When auditing locally, rerun missed checks at the git baseline to identify pre-existing failures.",
 					},
 				},
 			},
