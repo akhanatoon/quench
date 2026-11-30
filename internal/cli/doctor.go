@@ -145,6 +145,9 @@ func runDoctorWithConfig(ctx context.Context, projectDir string, configSpec stri
 			Status: "ok",
 			Detail: fmt.Sprintf("daemon reachable | container=%s state=%s synced=%v", st.ContainerName, st.State, st.DepsSynced),
 		})
+		if warn := sandbox.BindMountWarning(ctx, projectDir, cfg); warn != "" {
+			rep.Checks = append(rep.Checks, doctorCheck{Name: "docker-bind", Status: "warn", Detail: warn})
+		}
 	} else {
 		rep.Checks = append(rep.Checks, doctorCheck{Name: "docker", Status: "ok", Detail: "daemon reachable"})
 	}

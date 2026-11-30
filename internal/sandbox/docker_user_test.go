@@ -90,7 +90,7 @@ func TestChownCacheVolumesRunsRootHelperWithoutCapDrop(t *testing.T) {
 	f.install(t)
 	cfg := &config.Config{Sandbox: config.SandboxConfig{CachePaths: []string{"/go/pkg/mod", "/workspace/node_modules"}}}
 	d := NewDockerWithImage(t.TempDir(), cfg, "img:1", "")
-	d.chownCacheVolumes(context.Background(), "1000:1000", "img:1")
+	d.chownCacheVolumes(context.Background(), "1000:1000", "img:1", nil)
 	if len(f.calls) != 1 {
 		t.Fatalf("calls: %v", f.calls)
 	}

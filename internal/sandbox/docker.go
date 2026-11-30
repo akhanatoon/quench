@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"runtime"
 	"sort"
 	"strings"
@@ -187,7 +188,8 @@ func (d *DockerSandbox) ensureContainer(ctx context.Context, wsMode string) erro
 			modeChanged := (existingMode != "" && existingMode != wsMode) ||
 				(existingMode == "" && wsMode == config.WorkspaceModeCopy)
 			userChanged := info.Config.Labels["quench.user"] != d.runUser(wsMode)
-			if desiredImg := d.configuredImage(); (desiredImg != "" && info.Config.Image != desiredImg) || modeChanged || userChanged {
+			nmChanged := info.Config.Labels["quench.node_modules"] != nodeModulesLabel(d.nodeModulesRels(wsMode))
+			if desiredImg := d.configuredImage(); (desiredImg != "" && info.Config.Image != desiredImg) || modeChanged || userChanged || nmChanged {
 				_, _ = dockerOutput(ctx, 15*time.Second, "rm", "-f", d.containerName)
 				info = nil
 			}
@@ -243,7 +245,7 @@ func (d *DockerSandbox) EnsureWarm(ctx context.Context) error {
 		}
 	}
 
-	if d.cfg.Sandbox.ShouldSyncDeps() {
+	if d.needsDepSync(wsMode) {
 		if err := d.syncDependenciesIfNeeded(ctx); err != nil {
 			return err
 		}
@@ -289,6 +291,10 @@ func (d *DockerSandbox) buildRunArgs(workspaceMode string) []string {
 		"-e", "NO_COLOR=1",
 		"-e", "FORCE_COLOR=0",
 	}
+	nmRels := d.nodeModulesRels(workspaceMode)
+	if len(nmRels) > 0 {
+		args = append(args, "--label", "quench.node_modules="+nodeModulesLabel(nmRels))
+	}
 	runUser := d.runUser(workspaceMode)
 	if runUser != "" {
 		args = append(args, "--label", "quench.user="+runUser)
@@ -319,7 +325,7 @@ func (d *DockerSandbox) buildRunArgs(workspaceMode string) []string {
 	}
 
 	// Start with bridge during setup if sync_deps is enabled; otherwise honor network directly
-	if d.cfg.Sandbox.Network == "none" && !d.cfg.Sandbox.ShouldSyncDeps() {
+	if d.cfg.Sandbox.Network == "none" && !d.needsDepSync(workspaceMode) {
 		args = append(args, "--network", "none")
 	} else if d.cfg.Sandbox.Network == "host" {
 		args = append(args, "--network", "host")
@@ -328,6 +334,13 @@ func (d *DockerSandbox) buildRunArgs(workspaceMode string) []string {
 	for _, cp := range d.cfg.Sandbox.CachePaths {
 		volName := d.cacheVolumeName(cp)
 		args = append(args, "-v", fmt.Sprintf("%s:%s", volName, cp))
+	}
+	for _, rel := range nmRels {
+		mp := nodeModulesMountPath(rel)
+		if slices.Contains(d.cfg.Sandbox.CachePaths, mp) {
+			continue // already a cache volume (e.g. /workspace/node_modules); a second mount would be a duplicate
+		}
+		args = append(args, "-v", d.nodeModulesVolumeName(rel)+":"+mp)
 	}
 
 	sec := d.cfg.Sandbox
@@ -367,8 +380,8 @@ func (d *DockerSandbox) runUser(workspaceMode string) string {
 // chownCacheVolumes makes the named cache volumes writable for the container
 // user (named volumes are created root-owned). It runs a throwaway container
 // without --cap-drop so root keeps CAP_CHOWN. Best effort.
-func (d *DockerSandbox) chownCacheVolumes(ctx context.Context, user, image string) {
-	if user == "" || len(d.cfg.Sandbox.CachePaths) == 0 {
+func (d *DockerSandbox) chownCacheVolumes(ctx context.Context, user, image string, nmRels []string) {
+	if user == "" || len(d.cfg.Sandbox.CachePaths)+len(nmRels) == 0 {
 		return
 	}
 	if strings.EqualFold(user, "nonroot") {
@@ -379,6 +392,11 @@ func (d *DockerSandbox) chownCacheVolumes(ctx context.Context, user, image strin
 	for i, cp := range d.cfg.Sandbox.CachePaths {
 		mp := fmt.Sprintf("/quench-cache/%d", i)
 		args = append(args, "-v", d.cacheVolumeName(cp)+":"+mp)
+		targets = append(targets, mp)
+	}
+	for i, rel := range nmRels {
+		mp := fmt.Sprintf("/quench-cache/nm%d", i)
+		args = append(args, "-v", d.nodeModulesVolumeName(rel)+":"+mp)
 		targets = append(targets, mp)
 	}
 	args = append(args, "--entrypoint", "chown", image, "-R", user)
@@ -392,7 +410,7 @@ func (d *DockerSandbox) startNewContainer(ctx context.Context, workspaceMode str
 		image = "alpine:3.20"
 	}
 	args := d.buildRunArgs(workspaceMode)
-	d.chownCacheVolumes(ctx, d.runUser(workspaceMode), image)
+	d.chownCacheVolumes(ctx, d.runUser(workspaceMode), image, d.nodeModulesRels(workspaceMode))
 	if _, err := dockerOutput(ctx, 5*time.Minute, args...); err != nil {
 		return fmt.Errorf("launch warm container %s (%s): %w", d.containerName, image, err)
 	}
@@ -634,6 +652,9 @@ func (d *DockerSandbox) Reset(ctx context.Context, purgeCache bool) error {
 			_, _ = dockerOutput(ctx, 15*time.Second, "volume", "rm", "-f", vol)
 		}
 		_, _ = dockerOutput(ctx, 15*time.Second, "volume", "rm", "-f", d.workspaceVolumeName())
+		for _, rel := range nodeWorkspaceRels(d.projectDir) {
+			_, _ = dockerOutput(ctx, 15*time.Second, "volume", "rm", "-f", d.nodeModulesVolumeName(rel))
+		}
 	}
 	return nil
 }
@@ -824,6 +845,15 @@ func ComputeLockfileHash(projectDir string) string {
 		"uv.lock",
 		"poetry.lock",
 	}
+	// Node workspaces below the root install on their own; their manifests count too.
+	for _, rel := range nodeWorkspaceRels(projectDir) {
+		if rel == "" {
+			continue
+		}
+		for _, n := range nodeManifests {
+			candidates = append(candidates, rel+"/"+n)
+		}
+	}
 	sort.Strings(candidates)
 	h := sha256.New()
 	found := false
@@ -850,16 +880,7 @@ func defaultSetupCommand(projectDir string, stack config.StackType) string {
 			return "go mod download"
 		}
 	case config.StackNode:
-		switch {
-		case fileExists(filepath.Join(projectDir, "pnpm-lock.yaml")):
-			return "mkdir -p /tmp/quench-bin; corepack enable --install-directory /tmp/quench-bin >/dev/null 2>&1 || true; pnpm install --frozen-lockfile || pnpm install"
-		case fileExists(filepath.Join(projectDir, "yarn.lock")):
-			return "mkdir -p /tmp/quench-bin; corepack enable --install-directory /tmp/quench-bin >/dev/null 2>&1 || true; yarn install"
-		case fileExists(filepath.Join(projectDir, "package-lock.json")):
-			return "npm ci --no-audit --no-fund || npm install --no-audit --no-fund"
-		case fileExists(filepath.Join(projectDir, "package.json")):
-			return "npm install --no-audit --no-fund"
-		}
+		return nodeSetupCommand(projectDir)
 	case config.StackPython:
 		hasReq := fileExists(filepath.Join(projectDir, "requirements.txt"))
 		hasPyproject := fileExists(filepath.Join(projectDir, "pyproject.toml"))

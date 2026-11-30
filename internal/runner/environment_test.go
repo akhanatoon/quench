@@ -91,3 +91,46 @@ func TestParsedFailureTakesPrecedence(t *testing.T) {
 		t.Fatalf("%+v", check)
 	}
 }
+
+func TestPlatformBinaryErrorsAreEnvironmental(t *testing.T) {
+	for _, out := range []string{
+		"Error: Cannot find module @rollup/rollup-linux-x64-musl. npm has a bug related to optional dependencies (https://github.com/npm/cli/issues/4828).",
+		"Error: Cannot find module '@rollup/rollup-linux-x64-gnu'\nRequire stack:\n- /w/node_modules/rollup/dist/native.js",
+		"Error: You installed esbuild for another platform than the one you're currently using.\nThis won't work because esbuild is written with native code",
+		"Error: Cannot find module '@esbuild/linux-x64'",
+		"Error: Failed to load native binding\n at Object.<anonymous> (/w/node_modules/@swc/core/binding.js:333:11)",
+		"Error: Cannot find module '@swc/core-linux-x64-gnu'",
+		"Failed to load SWC binary for linux/x64, see more info here: https://nextjs.org/docs/messages/failed-loading-swc\nError: Cannot find module '@next/swc-linux-x64-gnu'",
+		"Error: Cannot find module '../lightningcss.linux-x64-gnu.node'\nRequire stack:\n- /w/node_modules/lightningcss/node/index.js",
+		"Error: Could not load the \"sharp\" module using the linux-x64 runtime\nCannot find module '@img/sharp-linux-x64/sharp.node'",
+	} {
+		if !IsEnvironmental(1, out, "npx vitest run") {
+			t.Errorf("not environmental: %q", out)
+		}
+		if h := environmentalHintForOutput(1, "npx vitest run", out); !strings.Contains(h, "sandbox.node_modules: volume") || !strings.Contains(h, "--local") {
+			t.Errorf("hint %q for %q", h, out)
+		}
+		failures := []Failure{{Message: "Error", RawExcerpt: out}}
+		if h := EnvironmentalHint("npx vitest run", failures); h != PlatformBinaryHint {
+			t.Errorf("saved-report hint %q", h)
+		}
+	}
+	for _, out := range []string{
+		"Error: Cannot find module './foo' from 'src/a.test.ts'",
+		"AssertionError: expected 1 to be 2",
+		"rollup: 1 warning",
+	} {
+		if IsPlatformBinaryError(out) {
+			t.Errorf("false positive: %q", out)
+		}
+	}
+}
+
+// A vitest run that parses as a test failure (the rollup error is wrapped in
+// FAIL lines far from the first output lines) must still be classified ENV.
+func TestPlatformBinaryErrorBeatsParsedFailure(t *testing.T) {
+	out := strings.Repeat("noise line\n", 20) + " FAIL  src/a.test.ts [ src/a.test.ts ]\nError: Cannot find module @rollup/rollup-linux-x64-musl\n"
+	if !IsEnvironmental(1, out, "npx vitest run") {
+		t.Fatal("deep platform error must be environmental")
+	}
+}
