@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-11-30
+
+Driven by a field report from a Windows + WSL2 Docker monorepo (Veripod, 20+ runs, no false negatives): checks that ran zero tests no longer read as passed, and Docker bind mode no longer runs Linux containers against host-platform `node_modules`.
+
 ### Fixed
 - **A test check that ran zero tests was reported as `passed`** (field report: a diff touching only Playwright `*.spec.ts` files gave `vitest related` → `passed` while no test ran, a silent false negative; same for `jest --passWithNoTests`, Go packages without test files or with an empty `-run` match, pytest "no tests ran", and `cargo test` with `running 0 tests`). Such checks now report status `no_tests` (`scope_reason: "no tests selected"`, text `[NO TESTS]`, GitHub `::warning`, SARIF `quench/no-tests`). Exit codes and the overall `status` are unchanged; `summary.no_tests` counts them separately from `summary.passed`.
 - **pytest exit 5 (no tests collected) was reported as a failed check.** With "no tests ran"/"deselected" output as evidence it is now `no_tests` (and is not retried); other non-zero exits stay failed.
@@ -181,6 +185,7 @@ Initial public alpha release of `quench` — a single-binary Go CLI and native `
   - Commands: `init`, `run`, `watch`, `warm`, `hook`, `bench`, `doctor`, and `mcp` (`install --client claude|codex|cursor|opencode`).
   - MCP tools (`verify_changes`, `sandbox_status`, `sandbox_reset`) confined to the startup workspace root by default (additional roots require explicit `--allow-dir` or `QUENCH_MCP_ALLOW_DIRS`).
 
+[0.6.5]: https://github.com/akhanatoon/quench/releases/tag/v0.6.5
 [0.6.4]: https://github.com/akhanatoon/quench/releases/tag/v0.6.4
 [0.6.3]: https://github.com/akhanatoon/quench/releases/tag/v0.6.3
 [0.6.2]: https://github.com/akhanatoon/quench/releases/tag/v0.6.2
