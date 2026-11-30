@@ -217,6 +217,27 @@ claude mcp add quench -- quench mcp
 }
 ```
 
+### Tests that did not run (`no_tests`)
+
+A test check that exits 0 but executed **zero tests** (for example `vitest related` on a diff that only touches Playwright specs, `jest --findRelatedTests --passWithNoTests`, a Go package without test files, pytest "no tests ran", or `cargo test` with `running 0 tests`) is not coverage, so it is reported as `no_tests` instead of `passed`:
+
+```json
+{
+  "name": "apps-web-test",
+  "status": "no_tests",
+  "scope": "targeted",
+  "scope_reason": "no tests selected",
+  "duration_ms": 912,
+  "tests_run": 0
+}
+```
+
+- Text output shows `[NO TESTS]`; the GitHub format emits a `::warning`; SARIF gets a `quench/no-tests` warning result.
+- Exit codes and the overall `status` are unchanged (`no_tests` is not a failure), but the check is counted in `summary.no_tests`, not in `summary.passed`.
+- `tests_run` (tests executed, passed or failed) and `skipped_tests` (skipped, ignored or todo) are added to test checks when the output carries evidence. Parsers: `go test -json`, vitest, jest, pytest, `cargo test`, nextest, `node --test`. When the output cannot be parsed (plain `go test` without `-json`, bun, JUnit, custom runners) `tests_run` is omitted and the check stays `passed`; quench never reports 0 without evidence. Lint, typecheck and build checks never carry `tests_run`.
+- A run where every test was skipped (e.g. `t.Skip` on a missing env var) also reports `no_tests`, with `skipped_tests` showing why.
+- `--audit` treats a `no_tests` narrow result like a pass (a full-suite failure behind it is a false negative), and `quench stats` reports `no_tests_checks` separately instead of counting them as verified coverage.
+
 When `--audit` (or MCP `audit: true`) is enabled, the optional `audit` object reports missed full-suite failures in `false_negatives` (with `narrow_reason`) and missing-tool or environment failures in `env_failures` (`[ENV]`).
 
 ---

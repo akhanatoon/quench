@@ -370,6 +370,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						}
 						return failures, fallback, truncated
 					}
+					counts := parser.CountTests(plan.cfg.Parser, plan.resolved.Command, execRes.Combined)
 					if execRes.ExitCode == 0 {
 						passed := CheckResult{
 							Name:       plan.cfg.Name,
@@ -377,6 +378,11 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 							Fixed:      fixed,
 							WorkingDir: plan.resolved.WorkingDir,
 							DurationMs: dur,
+						}
+						applyTestCounts(&passed, counts)
+						if counts.Known && counts.Run == 0 {
+							passed.Status = StatusNoTests
+							passed.ScopeReason = ScopeReasonNoTests
 						}
 						if firstFail != nil {
 							passed.Flaky = true
@@ -388,7 +394,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 							}
 						}
 						results[plan.index] = passed
-						setStatus(StatusPassed)
+						setStatus(passed.Status)
 						return
 					}
 
@@ -468,6 +474,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						TruncatedCount:    truncated,
 						Failures:          failures,
 					}
+					applyTestCounts(&results[plan.index], counts)
 					setStatus(StatusFailed)
 					if opts.FailFast && !opts.ForceFull {
 						cancel()
@@ -487,6 +494,9 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 		} else if plan.resolved.FullSuite {
 			result.Scope = ScopeFull
 			result.ScopeReason = plan.resolved.FullSuiteReason
+			if result.Status == StatusNoTests {
+				result.ScopeReason = ScopeReasonNoTests + " (" + plan.resolved.FullSuiteReason + ")"
+			}
 		} else {
 			result.Scope = ScopeTargeted
 		}
@@ -517,6 +527,8 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 		case StatusPassedWithFiltered:
 			summary.Passed++
 			anyFiltered = true
+		case StatusNoTests:
+			summary.NoTests++
 		case StatusFailed:
 			summary.Failed++
 		case StatusSkipped:
@@ -577,6 +589,16 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 	}
 
 	return report, nil
+}
+
+// applyTestCounts records executed/skipped test counts when the parser had evidence for them.
+func applyTestCounts(r *CheckResult, c parser.TestCounts) {
+	if !c.Known {
+		return
+	}
+	run := c.Run
+	r.TestsRun = &run
+	r.SkippedTests = c.Skipped
 }
 
 var testParsers = []string{"go-test", "vitest", "jest", "pytest", "rust-test", "nextest", "node-test", "bun-test", "junit-xml"}

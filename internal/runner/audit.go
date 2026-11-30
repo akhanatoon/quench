@@ -65,7 +65,7 @@ func CompareAudit(narrow, full *RunReport) *AuditReport {
 			}
 		}
 		sort.Strings(missing)
-		if !exists || n.Status == StatusPassed || n.Status == StatusPassedWithFiltered || n.Status == StatusSkipped || len(missing) > 0 {
+		if !exists || n.Status == StatusPassed || n.Status == StatusPassedWithFiltered || n.Status == StatusNoTests || n.Status == StatusSkipped || len(missing) > 0 {
 			scope := n.Scope
 			reason := n.ScopeReason
 			if reason == "" {

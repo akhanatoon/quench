@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A test check that ran zero tests was reported as `passed`** (field report: a diff touching only Playwright `*.spec.ts` files gave `vitest related` → `passed` while no test ran, a silent false negative; same for `jest --passWithNoTests`, Go packages without test files or with an empty `-run` match, pytest "no tests ran", and `cargo test` with `running 0 tests`). Such checks now report status `no_tests` (`scope_reason: "no tests selected"`, text `[NO TESTS]`, GitHub `::warning`, SARIF `quench/no-tests`). Exit codes and the overall `status` are unchanged; `summary.no_tests` counts them separately from `summary.passed`.
+- `--audit` now treats a `no_tests` narrow result as a miss when the full suite fails, and `quench stats` reports `no_tests_checks` instead of counting them as coverage.
+
+### Added
+- Per-check `tests_run` (omitted when the output cannot be parsed) and `skipped_tests` for test checks, from `go test -json`, vitest, jest, pytest, `cargo test`, nextest and `node --test`. Go tests that `t.Skip` are now visible as `skipped_tests`; a run where every test skipped is `no_tests`.
+
 ## [0.6.4] - 2026-11-30
 
 Driven by narrow-selection field checks on a `go.work` monorepo (kustomize) and a TS monorepo (TanStack/query), and by warm Docker latency measurements on Linux.
