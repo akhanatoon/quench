@@ -65,7 +65,7 @@ func TestRunAuditCleanTree(t *testing.T) {
 				if err := json.Unmarshal(out.Bytes(), &report); err != nil {
 					t.Fatal(err)
 				}
-				if report.Status != runner.StatusPassed || report.Summary.Skipped != 1 || len(report.Checks) != 0 {
+				if report.Status != runner.StatusPassed || report.Summary.Skipped != 1 || len(report.Checks) != 0 || report.SkippedChecks == nil || report.SkippedChecks.Count != 1 {
 					t.Fatalf("unexpected narrow report: %+v", report)
 				}
 				if report.Audit == nil || report.Audit.FullStatus != runner.StatusFailed || report.Audit.Baseline != "verified" || len(report.Audit.FalseNegatives) != 0 || len(report.Audit.PreexistingFailures) != 1 {

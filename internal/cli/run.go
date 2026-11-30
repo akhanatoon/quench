@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +28,7 @@ func newRunCmd() *cobra.Command {
 		noCache          bool
 		fix              bool
 		compact          bool
+		full             bool
 		audit            bool
 		noAuditBaseline  bool
 		retries          int
@@ -123,15 +123,13 @@ func newRunCmd() *cobra.Command {
 				}
 			}
 			_ = history.Append(projectDir, history.FromReport("cli", report))
-			if compact {
-				report.Checks = slices.DeleteFunc(report.Checks, func(ch runner.CheckResult) bool {
-					return ch.Status == runner.StatusSkipped
-				})
-			}
-
 			outFmt := strings.ToLower(strings.TrimSpace(format))
 			if jsonOut {
 				outFmt = "json"
+			}
+			// JSON output is compact by default; --full restores every skipped check object.
+			if compact || (outFmt == "json" && !full) {
+				report.Compact()
 			}
 			switch outFmt {
 			case "json":
@@ -172,7 +170,8 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&changedLinesOnly, "changed-lines-only", false, "Suppress non-test diagnostics on lines untouched by git diff")
 	cmd.Flags().BoolVar(&noCache, "no-cache", false, "Bypass result memoization cache")
 	cmd.Flags().BoolVar(&fix, "fix", false, "Run configured auto-fix commands before verification")
-	cmd.Flags().BoolVar(&compact, "compact", false, "Omit skipped checks from report output")
+	cmd.Flags().BoolVar(&compact, "compact", false, "Omit skipped checks from report output (default for JSON)")
+	cmd.Flags().BoolVar(&full, "full", false, "Keep every skipped check object in JSON output")
 	cmd.Flags().IntVar(&retries, "retries", 0, "Re-run failing test checks up to N times (0-3) to detect flaky tests; overrides config")
 	cmd.Flags().BoolVar(&audit, "audit", false, "Also run the full suite and report checks the diff-scoped run missed")
 	cmd.Flags().BoolVar(&noAuditBaseline, "no-audit-baseline", false, "Skip rechecking audit findings at the base revision")

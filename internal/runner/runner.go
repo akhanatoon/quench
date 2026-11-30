@@ -107,7 +107,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 				}
 			}
 			if opts.Compact {
-				cachedRep.Checks = compactChecks(cachedRep.Checks)
+				cachedRep.Compact()
 			}
 			return cachedRep, nil
 		}
@@ -587,11 +587,6 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 		overallStatus = StatusPassedWithFiltered
 	}
 
-	reportChecks := results
-	if opts.Compact {
-		reportChecks = compactChecks(results)
-	}
-
 	report := &RunReport{
 		Status:             overallStatus,
 		Mode:               sb.ModeName(),
@@ -602,7 +597,10 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 		ChangedFiles:       changed,
 		DeletedFiles:       deleted,
 		Summary:            summary,
-		Checks:             reportChecks,
+		Checks:             results,
+	}
+	if opts.Compact {
+		report.Compact()
 	}
 
 	rawBytes := int(totalRawBytes.Load())
@@ -680,14 +678,33 @@ func effectiveRetries(cfg *config.Config, ch config.CheckConfig, opts Options) i
 	return min(max(n, 0), config.MaxRetries)
 }
 
-func compactChecks(checks []CheckResult) []CheckResult {
-	out := make([]CheckResult, 0, len(checks))
-	for _, ch := range checks {
-		if ch.Status != StatusSkipped {
-			out = append(out, ch)
+// Compact replaces skipped checks with a count and name list and refreshes
+// OutputStats so report_bytes and reduction_pct describe the compact report.
+// The result slice is rebuilt, so callers sharing the original are unaffected.
+func (r *RunReport) Compact() {
+	kept := make([]CheckResult, 0, len(r.Checks))
+	var names []string
+	for _, ch := range r.Checks {
+		if ch.Status == StatusSkipped {
+			names = append(names, ch.Name)
+			continue
 		}
+		kept = append(kept, ch)
 	}
-	return out
+	r.Checks = kept
+	if len(names) > 0 {
+		r.SkippedChecks = &SkippedChecks{Count: len(names), Names: names}
+	}
+	if st := r.OutputStats; st != nil {
+		r.OutputStats = nil
+		encoded, _ := json.Marshal(r)
+		st.ReportBytes = len(encoded)
+		st.ReductionPct = 0
+		if st.RawBytes > st.ReportBytes {
+			st.ReductionPct = math.Round((1.0-float64(st.ReportBytes)/float64(st.RawBytes))*1000) / 10
+		}
+		r.OutputStats = st
+	}
 }
 
 func (opts Options) checkNameKey(name string) string {

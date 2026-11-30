@@ -572,23 +572,16 @@ func (s *Server) dispatchToolProgress(ctx context.Context, p callToolParams, onC
 		}
 		_ = history.Append(projDir, history.FromReport("mcp", report))
 		stored := *report
-		stored.Checks = make([]runner.CheckResult, 0, len(report.Checks))
-		for _, ch := range report.Checks {
-			if ch.Status != runner.StatusSkipped {
-				stored.Checks = append(stored.Checks, ch)
-			}
+		if report.OutputStats != nil {
+			st := *report.OutputStats
+			stored.OutputStats = &st
 		}
+		stored.Compact()
 		s.lastMu.Lock()
 		s.lastReport[projDir] = &stored
 		s.lastMu.Unlock()
 		if compact {
-			checks := report.Checks[:0]
-			for _, ch := range report.Checks {
-				if ch.Status != runner.StatusSkipped {
-					checks = append(checks, ch)
-				}
-			}
-			report.Checks = checks
+			report.Compact()
 		}
 		return jsonToolResult(report)
 
@@ -849,7 +842,7 @@ func toolDefinitions() []map[string]any {
 					},
 					"compact": map[string]any{
 						"type":        "boolean",
-						"description": "Omit skipped checks from the checks array while preserving summary.skipped (default: true).",
+						"description": "Replace skipped check objects with skipped_checks {count, names} (default: true); false returns every skipped check in full.",
 					},
 					"audit": map[string]any{
 						"type":        "boolean",
