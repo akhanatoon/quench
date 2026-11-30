@@ -1,0 +1,19 @@
+version: 1
+mode: docker
+stack: node
+sandbox:
+  image: node:22-alpine
+  idle_timeout: 10m
+  network: bridge
+  sync_deps: true
+  cache_paths:
+    - /root/.npm
+checks:
+  - name: test
+    kind: test
+    command: node --test
+    scope: project
+    stack: node
+    timeout: 90s
+    extensions: [".js", ".mjs", ".cjs"]
+default_timeout: 120s

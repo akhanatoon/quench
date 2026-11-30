@@ -24,3 +24,24 @@ jobs:
         run: |
           go vet ./...
           go test -race -v ./...
+
+  # Real Docker: the unit tests above use a fake docker, which is how a panic on every
+  # Docker-mode run shipped in v0.6.3. release.yml runs the same smoke before goreleaser.
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+      - name: Pull sandbox images
+        run: |
+          docker pull golang:1.24-alpine
+          docker pull node:22-alpine
+      - name: Live sandbox tests
+        env:
+          QUENCH_LIVE_DOCKER: "1"
+        run: go test -run 'TestDocker' ./internal/sandbox/ -count=1 -v
+      - name: End-to-end Docker smoke
+        run: bash scripts/docker-smoke.sh
