@@ -60,6 +60,9 @@ func newStatsCmd() *cobra.Command {
 			}
 			fmt.Fprintf(out, "  Runs:          %d total (%d cli, %d mcp | %d passed, %d failed, %d cached | %.1f%% pass)\n",
 				summary.TotalRuns, summary.CLIRuns, summary.MCPRuns, summary.PassedRuns, summary.FailedRuns, summary.CachedRuns, summary.PassRatePct)
+			if summary.NoTestsChecks > 0 {
+				fmt.Fprintf(out, "  No tests ran:  %d check result(s) passed without executing any test (not counted as coverage)\n", summary.NoTestsChecks)
+			}
 			fmt.Fprintf(out, "  Duration:      %dms total (avg %dms/run)\n", summary.TotalDurationMs, summary.AvgDurationMs)
 			fmt.Fprintf(out, "  Output volume: %s raw -> %s report (%.1f%% reduction, ~%d tokens saved)\n",
 				formatBytes(summary.TotalRawBytes), formatBytes(summary.TotalReportBytes), summary.ReductionPct, summary.EstTokensSaved)

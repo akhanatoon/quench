@@ -117,3 +117,20 @@ func TestAppendLoadSummarizeAndReset(t *testing.T) {
 		t.Fatalf("expected 0 records after reset, got %d", len(afterReset))
 	}
 }
+
+func TestSummarizeCountsNoTestsChecksSeparately(t *testing.T) {
+	now := time.Now().UTC()
+	records := []Record{
+		{Timestamp: now, Source: "cli", Status: runner.StatusPassed, TotalChecks: 2, Passed: 1, NoTests: 1},
+		{Timestamp: now, Source: "mcp", Status: runner.StatusPassed, TotalChecks: 1, Passed: 1},
+	}
+	s := Summarize(records, 7)
+	if s.NoTestsChecks != 1 {
+		t.Fatalf("expected 1 no_tests check, got %+v", s)
+	}
+
+	rep := &runner.RunReport{Status: runner.StatusPassed, Summary: runner.Summary{TotalChecks: 1, NoTests: 1}}
+	if rec := FromReport("cli", rep); rec.NoTests != 1 || rec.Passed != 0 {
+		t.Fatalf("FromReport must carry no_tests apart from passed, got %+v", rec)
+	}
+}

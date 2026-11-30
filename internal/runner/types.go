@@ -13,6 +13,12 @@ const (
 	StatusPassedWithFiltered = "passed_with_filtered"
 	StatusFailed             = "failed"
 	StatusSkipped            = "skipped"
+	// StatusNoTests marks a test check that exited 0 but executed zero tests. It is not
+	// a failure (exit codes are unchanged) and it is not counted as passed coverage.
+	StatusNoTests = "no_tests"
+
+	// ScopeReasonNoTests explains a StatusNoTests result.
+	ScopeReasonNoTests = "no tests selected"
 )
 
 type CheckResult struct {
@@ -28,6 +34,8 @@ type CheckResult struct {
 	Command           string    `json:"command,omitempty"`
 	SkipReason        string    `json:"skip_reason,omitempty"`
 	FilteredOut       int       `json:"filtered_out,omitempty"`
+	TestsRun          *int      `json:"tests_run,omitempty"`
+	SkippedTests      int       `json:"skipped_tests,omitempty"`
 	TruncatedCount    int       `json:"truncated_count,omitempty"`
 	Failures          []Failure `json:"failures,omitempty"`
 	Flaky             bool      `json:"flaky,omitempty"`
@@ -43,6 +51,8 @@ type Summary struct {
 	Passed      int `json:"passed"`
 	Failed      int `json:"failed"`
 	Skipped     int `json:"skipped"`
+	// NoTests counts test checks that passed without executing any test; excluded from Passed.
+	NoTests int `json:"no_tests,omitempty"`
 }
 
 type OutputStats struct {

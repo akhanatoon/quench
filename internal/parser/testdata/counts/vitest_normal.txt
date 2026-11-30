@@ -1,0 +1,11 @@
+
+ RUN  v2.1.9 /tmp/qn/js
+
+ ✓ tests/add.test.js (2 tests) 3ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  13:13:14
+   Duration  306ms (transform 36ms, setup 0ms, collect 16ms, tests 3ms, environment 0ms, prepare 89ms)
+
+exit=0

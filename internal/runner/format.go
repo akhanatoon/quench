@@ -49,6 +49,10 @@ func FormatGitHub(r *RunReport) string {
 	}
 
 	for _, ch := range r.Checks {
+		if ch.Status == StatusNoTests {
+			title := escapeGitHubProperty(fmt.Sprintf("quench (%s)", ch.Name))
+			lines = append(lines, fmt.Sprintf("::warning title=%s::no tests ran (%s)", title, ScopeReasonNoTests))
+		}
 		if ch.Flaky {
 			title := escapeGitHubProperty(fmt.Sprintf("quench (%s)", ch.Name))
 			lines = append(lines, fmt.Sprintf("::warning title=%s::flaky: passed on attempt %d", title, ch.Attempts))
@@ -148,6 +152,13 @@ func FormatSARIF(r *RunReport) ([]byte, error) {
 
 	if r != nil {
 		for _, ch := range r.Checks {
+			if ch.Status == StatusNoTests {
+				results = append(results, sarifResult{
+					RuleID:  "quench/no-tests",
+					Level:   "warning",
+					Message: sarifMessage{Text: fmt.Sprintf("%s: no tests ran (%s)", ch.Name, ScopeReasonNoTests)},
+				})
+			}
 			for _, f := range ch.Failures {
 				ruleID := f.Symbol
 				if ruleID == "" {

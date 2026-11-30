@@ -59,6 +59,7 @@ type Record struct {
 	Passed      int           `json:"passed"`
 	Failed      int           `json:"failed"`
 	Skipped     int           `json:"skipped"`
+	NoTests     int           `json:"no_tests,omitempty"`
 	Cached      bool          `json:"cached"`
 	Checks      []CheckRecord `json:"checks,omitempty"`
 	ChangedHash string        `json:"changed_hash,omitempty"`
@@ -73,6 +74,7 @@ type Summary struct {
 	MCPRuns             int            `json:"mcp_runs"`
 	PassedRuns          int            `json:"passed_runs"`
 	FailedRuns          int            `json:"failed_runs"`
+	NoTestsChecks       int            `json:"no_tests_checks,omitempty"`
 	CachedRuns          int            `json:"cached_runs"`
 	PassRatePct         float64        `json:"pass_rate_pct"`
 	TotalDurationMs     int64          `json:"total_duration_ms"`
@@ -133,6 +135,7 @@ func FromReport(source string, report *runner.RunReport) Record {
 	rec.Passed = report.Summary.Passed
 	rec.Failed = report.Summary.Failed
 	rec.Skipped = report.Summary.Skipped
+	rec.NoTests = report.Summary.NoTests
 	rec.Cached = report.Cached
 	if report.Audit != nil {
 		rec.Audit = &AuditRecord{
@@ -319,6 +322,7 @@ func Summarize(records []Record, days int) Summary {
 		} else {
 			s.PassedRuns++
 		}
+		s.NoTestsChecks += r.NoTests
 		if r.Cached {
 			s.CachedRuns++
 		}

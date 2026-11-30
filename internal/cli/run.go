@@ -180,6 +180,13 @@ func newRunCmd() *cobra.Command {
 	return cmd
 }
 
+func skippedNote(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", %d skipped", n)
+}
+
 func printHumanReport(cmd *cobra.Command, r *runner.RunReport) {
 	out := cmd.OutOrStdout()
 	extra := ""
@@ -207,6 +214,8 @@ func printHumanReport(cmd *cobra.Command, r *runner.RunReport) {
 				break
 			}
 			fmt.Fprintf(out, "  [PASS] %-12s (%dms)%s\n", ch.Name, ch.DurationMs, fixTag)
+		case runner.StatusNoTests:
+			fmt.Fprintf(out, "  [NO TESTS] %-8s (%dms, %s: 0 tests ran%s)%s\n", ch.Name, ch.DurationMs, ch.ScopeReason, skippedNote(ch.SkippedTests), fixTag)
 		case runner.StatusPassedWithFiltered:
 			fmt.Fprintf(out, "  [PASS*] %-11s (%dms, %d legacy lint issues outside diff filtered)%s\n", ch.Name, ch.DurationMs, ch.FilteredOut, fixTag)
 		case runner.StatusSkipped:
