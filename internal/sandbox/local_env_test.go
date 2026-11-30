@@ -30,6 +30,11 @@ func TestMain(m *testing.M) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		panic(string(out) + err.Error())
 	}
+	// Fake-docker tests expect root defaults; CI runners are non-root Linux users.
+	// Live Docker tests keep the real host ids.
+	if os.Getenv("QUENCH_LIVE_DOCKER") != "1" {
+		hostIDs = func() (int, int, bool) { return 0, 0, false }
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
