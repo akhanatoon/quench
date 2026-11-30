@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-11-30
+
+Driven by the Veripod field scorecard: per-check `mode` and documented per-check `env`, a real Docker smoke test that gates releases, and compact JSON by default.
+
 ### Changed
 - **`--json` and MCP `verify_changes` collapse skipped checks** (field report: a docs-only diff with 15 skipped checks produced 4.8 KB of JSON, and a small Node diff had `report_bytes` larger than `raw_bytes`). Skipped checks are no longer listed in `checks`; they appear as `skipped_checks: {count, names}`. MCP already omitted them by default; the CLI `--json` now does the same. Breaking for consumers that read skipped entries from `checks` (use `summary.skipped` / `skipped_checks`, or pass `--full` / `compact: false`). Text output is unchanged.
 - `output_stats.report_bytes` and `reduction_pct` are computed from the compact report that is actually emitted.
@@ -195,6 +199,7 @@ Initial public alpha release of `quench` — a single-binary Go CLI and native `
   - Commands: `init`, `run`, `watch`, `warm`, `hook`, `bench`, `doctor`, and `mcp` (`install --client claude|codex|cursor|opencode`).
   - MCP tools (`verify_changes`, `sandbox_status`, `sandbox_reset`) confined to the startup workspace root by default (additional roots require explicit `--allow-dir` or `QUENCH_MCP_ALLOW_DIRS`).
 
+[0.6.6]: https://github.com/akhanatoon/quench/releases/tag/v0.6.6
 [0.6.5]: https://github.com/akhanatoon/quench/releases/tag/v0.6.5
 [0.6.4]: https://github.com/akhanatoon/quench/releases/tag/v0.6.4
 [0.6.3]: https://github.com/akhanatoon/quench/releases/tag/v0.6.3
