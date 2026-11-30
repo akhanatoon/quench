@@ -2,6 +2,7 @@ package runner_test
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -334,6 +335,9 @@ func TestRunCompactOmitsSkippedChecks(t *testing.T) {
 	if len(repCompact.Checks) != 1 || repCompact.Checks[0].Name != "vet" {
 		t.Fatalf("expected only non-skipped check in compact report, got: %+v", repCompact.Checks)
 	}
+	if sk := repCompact.SkippedChecks; sk == nil || sk.Count != 1 || len(sk.Names) != 1 || sk.Names[0] != "py-lint" {
+		t.Fatalf("expected skipped_checks {1, [py-lint]}, got: %+v", sk)
+	}
 
 	// 2. Non-compact run (even via memo cache) retains skipped checks.
 	repFull, err := runner.Run(context.Background(), cfg, sb, runner.Options{
@@ -357,6 +361,9 @@ func TestRunCompactOmitsSkippedChecks(t *testing.T) {
 	}
 	if !repCompactCached.Cached {
 		t.Fatalf("expected memo cache hit on repeated run")
+	}
+	if repCompactCached.SkippedChecks == nil || repCompactCached.SkippedChecks.Count != 1 {
+		t.Fatalf("expected cached compact report to carry skipped_checks, got: %+v", repCompactCached.SkippedChecks)
 	}
 	if repCompactCached.Summary.Skipped != 1 || len(repCompactCached.Checks) != 1 {
 		t.Fatalf("expected cached compact report to omit skipped checks and preserve Summary.Skipped, got: %+v", repCompactCached)
@@ -456,4 +463,27 @@ func (s *auditSandbox) Exec(_ context.Context, dir, command string, _ time.Durat
 		return sandbox.ExecResult{ExitCode: 1, Combined: "failure"}, nil
 	}
 	return sandbox.ExecResult{}, nil
+}
+
+func TestReportCompactRefreshesOutputStats(t *testing.T) {
+	rep := &runner.RunReport{
+		Status:       runner.StatusPassed,
+		ChangedFiles: []string{"a.md"},
+		Checks:       []runner.CheckResult{{Name: "lint", Status: runner.StatusSkipped, SkipReason: "no matching files"}, {Name: "test", Status: runner.StatusSkipped, SkipReason: "no matching files"}},
+	}
+	for i := 0; i < 20; i++ {
+		rep.Checks = append(rep.Checks, runner.CheckResult{Name: "extra", Status: runner.StatusSkipped, SkipReason: "no matching files for this check"})
+	}
+	full, _ := json.Marshal(rep)
+	rep.OutputStats = &runner.OutputStats{RawBytes: 10 * len(full), ReportBytes: len(full)}
+
+	rep.Compact()
+
+	if len(rep.Checks) != 0 || rep.SkippedChecks == nil || rep.SkippedChecks.Count != 22 || len(rep.SkippedChecks.Names) != 22 {
+		t.Fatalf("unexpected compact report: %+v", rep)
+	}
+	encoded, _ := json.Marshal(rep)
+	if rep.OutputStats.ReportBytes >= len(full) || rep.OutputStats.ReportBytes > len(encoded) || rep.OutputStats.ReductionPct <= 90 {
+		t.Fatalf("output stats not refreshed: %+v (full %d, compact %d)", rep.OutputStats, len(full), len(encoded))
+	}
 }

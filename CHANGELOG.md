@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **`--json` and MCP `verify_changes` collapse skipped checks** (field report: a docs-only diff with 15 skipped checks produced 4.8 KB of JSON, and a small Node diff had `report_bytes` larger than `raw_bytes`). Skipped checks are no longer listed in `checks`; they appear as `skipped_checks: {count, names}`. MCP already omitted them by default; the CLI `--json` now does the same. Breaking for consumers that read skipped entries from `checks` (use `summary.skipped` / `skipped_checks`, or pass `--full` / `compact: false`). Text output is unchanged.
+- `output_stats.report_bytes` and `reduction_pct` are computed from the compact report that is actually emitted.
+
 ### Added
 - Per-check `mode: auto|local|docker` in `quench.yaml`. `mode: local` runs a single check on the host while the rest of a Docker run stays in the container (for tools missing from the image); the container is not started when every selected check is `mode: local`. `mode: docker` never falls back silently; under `--local` the check runs locally and reports `note: "mode: docker ignored, the run is local"`. Checks that ran on another sandbox than the run report `sandbox`. `mode` is part of the result-cache key. Invalid values fail config validation.
 - Documented the per-check `env:` map (for example `CGO_ENABLED: "1"` for `-race`, no command prefix needed): applied in local and Docker execution, overrides inherited env, literal values (no `${VAR}` expansion), part of the result-cache key, never printed in reports.
+- `quench run --full` keeps every skipped check object in JSON output.
+- **Docker smoke gate** (`scripts/docker-smoke.sh`, fixtures in `testdata/smoke/`): runs the live sandbox tests (`QUENCH_LIVE_DOCKER=1`) and an end-to-end `quench run --json` in real Docker mode for a Go and a Node project, asserting a passing change exits 0 with the test check `passed` in Docker, and a breaking change exits 1 with `failed` and a parsed failure. It runs as the `docker-smoke` job in CI and is a required `needs:` of the release job, so a tag whose smoke fails does not publish (v0.6.3 shipped a panic on every Docker-mode run because CI only used a fake docker). It is also runnable locally.
 
 ## [0.6.5] - 2026-11-30
 

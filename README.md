@@ -239,6 +239,16 @@ A test check that exits 0 but executed **zero tests** (for example `vitest relat
 - A run where every test was skipped (e.g. `t.Skip` on a missing env var) also reports `no_tests`, with `skipped_tests` showing why.
 - `--audit` treats a `no_tests` narrow result like a pass (a full-suite failure behind it is a false negative), and `quench stats` reports `no_tests_checks` separately instead of counting them as verified coverage.
 
+Skipped checks are collapsed by default (CLI `--json`, MCP `verify_changes`): `checks` lists only checks that ran, and the skipped ones appear as a count and names, so a docs-only diff stays a few hundred bytes. `summary.skipped` is unchanged, and `output_stats.report_bytes` / `reduction_pct` describe the compact report.
+
+```json
+"summary": { "total_checks": 15, "passed": 0, "failed": 0, "skipped": 15 },
+"checks": [],
+"skipped_checks": { "count": 15, "names": ["vet", "test", "lint"] }
+```
+
+Pass `--full` (CLI) or `compact: false` (MCP) to get one full object per skipped check, with `skip_reason`, instead. Failures, `[ENV]` hints, `no_tests` and scope reasons are never collapsed. Text output still lists skipped checks unless `--compact` is given.
+
 When `--audit` (or MCP `audit: true`) is enabled, the optional `audit` object reports missed full-suite failures in `false_negatives` (with `narrow_reason`) and missing-tool or environment failures in `env_failures` (`[ENV]`).
 
 ---

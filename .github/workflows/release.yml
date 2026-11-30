@@ -9,7 +9,28 @@ permissions:
   contents: write
 
 jobs:
+  # A tag whose Docker smoke fails must not publish: goreleaser needs this job.
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+      - name: Pull sandbox images
+        run: |
+          docker pull golang:1.24-alpine
+          docker pull node:22-alpine
+      - name: Live sandbox tests
+        env:
+          QUENCH_LIVE_DOCKER: "1"
+        run: go test -run 'TestDocker' ./internal/sandbox/ -count=1 -v
+      - name: End-to-end Docker smoke
+        run: bash scripts/docker-smoke.sh
+
   goreleaser:
+    needs: docker-smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

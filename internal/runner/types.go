@@ -79,4 +79,12 @@ type RunReport struct {
 	Summary            Summary       `json:"summary"`
 	OutputStats        *OutputStats  `json:"output_stats,omitempty"`
 	Checks             []CheckResult `json:"checks"`
+	// SkippedChecks replaces the per-check objects of skipped checks in a compact report.
+	SkippedChecks *SkippedChecks `json:"skipped_checks,omitempty"`
+}
+
+// SkippedChecks is the compact form of skipped checks: a count and their names.
+type SkippedChecks struct {
+	Count int      `json:"count"`
+	Names []string `json:"names"`
 }
