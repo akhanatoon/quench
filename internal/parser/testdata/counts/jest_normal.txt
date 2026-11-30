@@ -1,0 +1,10 @@
+PASS ./add.test.js
+  ✓ a (2 ms)
+  ○ skipped s
+
+Test Suites: 1 passed, 1 total
+Tests:       1 skipped, 1 passed, 2 total
+Snapshots:   0 total
+Time:        0.258 s
+Ran all test suites matching /add.test.js/i.
+exit=0

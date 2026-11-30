@@ -2,8 +2,10 @@ package runner_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -126,5 +128,47 @@ func TestAuditTreatsNoTestsAsMissedCoverage(t *testing.T) {
 	audit := runner.CompareAudit(narrow, full)
 	if len(audit.FalseNegatives) != 1 || audit.FalseNegatives[0].NarrowReason != runner.ScopeReasonNoTests {
 		t.Fatalf("expected no_tests narrow result to be a false negative, got %+v", audit)
+	}
+}
+
+func runFakePytest(t *testing.T, stdout string, exit int) runner.CheckResult {
+	t.Helper()
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "helper.py"), []byte("x = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitInitCommit(t, repo)
+	touchModify(t, filepath.Join(repo, "helper.py"))
+	command := fmt.Sprintf("echo %s; exit %d", stdout, exit)
+	if runtime.GOOS == "windows" {
+		command = fmt.Sprintf("echo %s& exit /b %d", stdout, exit)
+	}
+	cfg := &config.Config{
+		Version: 1,
+		Mode:    config.ModeLocal,
+		Stack:   config.StackPython,
+		Checks: []config.CheckConfig{{
+			Name: "py-test", Command: command, Scope: config.ScopeChangedFiles, Stack: config.StackPython,
+			Parser: "pytest", Timeout: "30s", Extensions: []string{".py"}, Kind: config.KindTest,
+		}},
+	}
+	retries := 2
+	rep, err := runner.Run(context.Background(), cfg, sandbox.NewLocal(repo, cfg.Stack), runner.Options{ProjectDir: repo, NoCache: true, RetriesOverride: &retries})
+	if err != nil {
+		t.Fatalf("runner.Run: %v", err)
+	}
+	return rep.Checks[0]
+}
+
+func TestPytestExit5IsNoTestsOnlyWithEvidence(t *testing.T) {
+	ch := runFakePytest(t, "no tests ran in 0.01s", 5)
+	if ch.Status != runner.StatusNoTests || ch.TestsRun == nil || *ch.TestsRun != 0 || ch.Attempts != 0 || len(ch.Failures) != 0 {
+		t.Fatalf("exit 5 with 'no tests ran' must be a single no_tests result, got %+v", ch)
+	}
+	if ch = runFakePytest(t, "no tests ran in 0.01s", 1); ch.Status != runner.StatusFailed {
+		t.Fatalf("other non-zero exits stay failed, got %+v", ch)
+	}
+	if ch = runFakePytest(t, "something went wrong", 5); ch.Status != runner.StatusFailed {
+		t.Fatalf("exit 5 without evidence stays failed, got %+v", ch)
 	}
 }

@@ -284,7 +284,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 					attempts := 1
 					retryBudget := effectiveRetries(cfg, plan.cfg, opts)
 					var firstFail *sandbox.ExecResult
-					for attempts <= retryBudget && execErr == nil && !execRes.TimedOut && execRes.ExitCode != 0 && runCtx.Err() == nil {
+					for attempts <= retryBudget && execErr == nil && !execRes.TimedOut && execRes.ExitCode != 0 && !pytestNoTestsExit(plan.cfg.Parser, plan.resolved.Command, execRes) && runCtx.Err() == nil {
 						if firstFail == nil {
 							first := execRes
 							firstFail = &first
@@ -371,7 +371,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 						return failures, fallback, truncated
 					}
 					counts := parser.CountTests(plan.cfg.Parser, plan.resolved.Command, execRes.Combined)
-					if execRes.ExitCode == 0 {
+					if execRes.ExitCode == 0 || pytestNoTestsExit(plan.cfg.Parser, plan.resolved.Command, execRes) {
 						passed := CheckResult{
 							Name:       plan.cfg.Name,
 							Status:     StatusPassed,
@@ -589,6 +589,16 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 	}
 
 	return report, nil
+}
+
+// pytestNoTestsExit reports pytest exit code 5 (no tests collected) backed by output evidence.
+// A narrowed scope can legitimately select nothing, so this is no_tests rather than a failure.
+func pytestNoTestsExit(parserName, command string, res sandbox.ExecResult) bool {
+	if res.ExitCode != 5 || parser.ResolveKind(parserName, command) != "pytest" {
+		return false
+	}
+	c := parser.CountTests(parserName, command, res.Combined)
+	return c.Known && c.Run == 0
 }
 
 // applyTestCounts records executed/skipped test counts when the parser had evidence for them.

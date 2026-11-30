@@ -1,0 +1,11 @@
+
+ RUN  v2.1.9 /tmp/qn/js
+
+ ✓ tests/skip.test.js (2 tests | 1 skipped) 2ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed | 1 skipped (2)
+   Start at  13:13:15
+   Duration  205ms (transform 21ms, setup 0ms, collect 10ms, tests 2ms, environment 0ms, prepare 61ms)
+
+exit=0

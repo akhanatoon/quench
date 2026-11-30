@@ -1,6 +1,10 @@
 package parser
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestCountTests(t *testing.T) {
 	goJSONNormal := `{"Action":"start","Package":"ex/calc"}
@@ -94,6 +98,41 @@ func TestCountTests(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := CountTests(tc.parser, tc.command, tc.output)
 			if got != tc.want {
+				t.Fatalf("CountTests = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCountTestsLiveOutput runs against output captured from vitest 2.1.9, jest 29 and
+// pytest 9.2 (Linux, Node 20), including FORCE_COLOR/--color=yes variants.
+func TestCountTestsLiveOutput(t *testing.T) {
+	tests := []struct {
+		file   string
+		parser string
+		want   TestCounts
+	}{
+		{"vitest_none.txt", "vitest", TestCounts{Known: true}},
+		{"vitest_none_pwnt.txt", "vitest", TestCounts{Known: true}},
+		{"vitest_normal.txt", "vitest", TestCounts{Run: 2, Known: true}},
+		{"vitest_skip.txt", "vitest", TestCounts{Run: 1, Skipped: 1, Known: true}},
+		{"vitest_skip_color.txt", "vitest", TestCounts{Run: 1, Skipped: 1, Known: true}},
+		{"jest_none.txt", "jest", TestCounts{Known: true}},
+		{"jest_normal.txt", "jest", TestCounts{Run: 1, Skipped: 1, Known: true}},
+		{"jest_normal_color.txt", "jest", TestCounts{Run: 1, Skipped: 1, Known: true}},
+		{"pytest_none.txt", "pytest", TestCounts{Known: true}},
+		{"pytest_none_nodir.txt", "pytest", TestCounts{Known: true}},
+		{"pytest_normal.txt", "pytest", TestCounts{Run: 2, Known: true}},
+		{"pytest_skip.txt", "pytest", TestCounts{Run: 1, Skipped: 1, Known: true}},
+		{"pytest_skip_color.txt", "pytest", TestCounts{Run: 1, Skipped: 1, Known: true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.file, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("testdata", "counts", tc.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := CountTests(tc.parser, "", string(data)); got != tc.want {
 				t.Fatalf("CountTests = %+v, want %+v", got, tc.want)
 			}
 		})
