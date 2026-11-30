@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Per-check `mode: auto|local|docker` in `quench.yaml`. `mode: local` runs a single check on the host while the rest of a Docker run stays in the container (for tools missing from the image); the container is not started when every selected check is `mode: local`. `mode: docker` never falls back silently; under `--local` the check runs locally and reports `note: "mode: docker ignored, the run is local"`. Checks that ran on another sandbox than the run report `sandbox`. `mode` is part of the result-cache key. Invalid values fail config validation.
+- Documented the per-check `env:` map (for example `CGO_ENABLED: "1"` for `-race`, no command prefix needed): applied in local and Docker execution, overrides inherited env, literal values (no `${VAR}` expansion), part of the result-cache key, never printed in reports.
+
 ## [0.6.5] - 2026-11-30
 
 Driven by a field report from a Windows + WSL2 Docker monorepo (Veripod, 20+ runs, no false negatives): checks that ran zero tests no longer read as passed, and Docker bind mode no longer runs Linux containers against host-platform `node_modules`.

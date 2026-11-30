@@ -35,6 +35,23 @@ type Options struct {
 	// OnCheckDone, when set, is invoked (serialized) as each selected check
 	// finishes, including skipped and cached ones. done counts 1..total.
 	OnCheckDone func(result CheckResult, done, total int)
+	// LocalSandbox overrides the host sandbox used for checks routed to `mode: local` while the run is in Docker mode.
+	LocalSandbox sandbox.Sandbox
+}
+
+// routeCheck decides whether a check runs on the host. note is set when the check's mode
+// could not be honored because the whole run is local.
+func routeCheck(ch config.CheckConfig, runIsLocal bool) (local bool, note string) {
+	switch ch.Mode {
+	case config.ModeLocal:
+		return true, ""
+	case config.ModeDocker:
+		if runIsLocal {
+			return true, "mode: docker ignored, the run is local"
+		}
+		return false, ""
+	}
+	return runIsLocal, ""
 }
 
 // Run executes diff-aware checks against sb in parallel while preserving configured check order.
@@ -74,7 +91,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 		checkSpecs := make([]string, len(selected)+1)
 		checkSpecs[len(selected)] = "scope-report-v1"
 		for i, ch := range selected {
-			checkSpecs[i] = ch.Name + "|" + ch.Command + "|" + ch.Image + "|" + ch.WorkingDir + "|" + formatCheckEnvSpec(ch.Env)
+			checkSpecs[i] = ch.Name + "|" + ch.Command + "|" + ch.Image + "|" + ch.WorkingDir + "|" + formatCheckEnvSpec(ch.Env) + "|" + ch.Mode
 		}
 		memoKey = ComputeMemoKeyWithEnv(
 			absDir, sb.ModeName(), opts.BaseRef, opts.OnlyChecks, opts.FailFast, opts.ChangedLinesOnly,
@@ -105,6 +122,17 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 		index    int
 		cfg      config.CheckConfig
 		resolved diff.ResolvedCheck
+		sb       sandbox.Sandbox
+		note     string
+	}
+
+	runIsLocal := sb.ModeName() == config.ModeLocal
+	hostSB := sb
+	if !runIsLocal {
+		hostSB = opts.LocalSandbox
+		if hostSB == nil {
+			hostSB = sandbox.NewLocal(absDir, cfg.Stack)
+		}
 	}
 
 	plans := make([]plannedCheck, len(selected))
@@ -131,7 +159,11 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 		} else {
 			res = diff.ResolveWithDeleted(absDir, cfg.Stack, ch, changed, deleted)
 		}
-		plans[i] = plannedCheck{index: i, cfg: ch, resolved: res}
+		plans[i] = plannedCheck{index: i, cfg: ch, resolved: res, sb: sb}
+		if local, note := routeCheck(ch, runIsLocal); local {
+			plans[i].sb = hostSB
+			plans[i].note = note
+		}
 		if res.FullSuite {
 			fullSuite = true
 			if scopeReason == "" {
@@ -159,8 +191,14 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 			return nil, waveErr
 		}
 
-		if err := sb.EnsureWarm(ctx); err != nil {
-			return nil, err
+		// Start the primary sandbox only when an active check actually runs on it.
+		for _, p := range plans {
+			if !p.resolved.Skip && p.sb == sb {
+				if err := sb.EnsureWarm(ctx); err != nil {
+					return nil, err
+				}
+				break
+			}
 		}
 
 		runCtx, cancel := context.WithCancel(ctx)
@@ -249,12 +287,12 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 								fixExecRes sandbox.ExecResult
 								fixErr     error
 							)
-							if envSB, ok := sb.(sandbox.EnvAwareSandbox); ok && (len(plan.cfg.Env) > 0 || plan.cfg.Image != "") {
+							if envSB, ok := plan.sb.(sandbox.EnvAwareSandbox); ok && (len(plan.cfg.Env) > 0 || plan.cfg.Image != "") {
 								fixExecRes, fixErr = envSB.ExecWithEnv(runCtx, fixRes.WorkingDir, plan.cfg.Image, fixRes.Command, plan.cfg.Env, plan.cfg.ParsedTimeout())
-							} else if imgSB, ok := sb.(sandbox.ImageAwareSandbox); ok && plan.cfg.Image != "" {
+							} else if imgSB, ok := plan.sb.(sandbox.ImageAwareSandbox); ok && plan.cfg.Image != "" {
 								fixExecRes, fixErr = imgSB.ExecWithImage(runCtx, fixRes.WorkingDir, plan.cfg.Image, fixRes.Command, plan.cfg.ParsedTimeout())
 							} else {
-								fixExecRes, fixErr = sb.Exec(runCtx, fixRes.WorkingDir, fixRes.Command, plan.cfg.ParsedTimeout())
+								fixExecRes, fixErr = plan.sb.Exec(runCtx, fixRes.WorkingDir, fixRes.Command, plan.cfg.ParsedTimeout())
 							}
 							totalRawBytes.Add(int64(len(fixExecRes.Combined)))
 							if fixErr == nil && !fixExecRes.TimedOut {
@@ -268,12 +306,12 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 							res sandbox.ExecResult
 							err error
 						)
-						if envSB, ok := sb.(sandbox.EnvAwareSandbox); ok && (len(plan.cfg.Env) > 0 || plan.cfg.Image != "") {
+						if envSB, ok := plan.sb.(sandbox.EnvAwareSandbox); ok && (len(plan.cfg.Env) > 0 || plan.cfg.Image != "") {
 							res, err = envSB.ExecWithEnv(runCtx, plan.resolved.WorkingDir, plan.cfg.Image, plan.resolved.Command, plan.cfg.Env, plan.cfg.ParsedTimeout())
-						} else if imgSB, ok := sb.(sandbox.ImageAwareSandbox); ok && plan.cfg.Image != "" {
+						} else if imgSB, ok := plan.sb.(sandbox.ImageAwareSandbox); ok && plan.cfg.Image != "" {
 							res, err = imgSB.ExecWithImage(runCtx, plan.resolved.WorkingDir, plan.cfg.Image, plan.resolved.Command, plan.cfg.ParsedTimeout())
 						} else {
-							res, err = sb.Exec(runCtx, plan.resolved.WorkingDir, plan.resolved.Command, plan.cfg.ParsedTimeout())
+							res, err = plan.sb.Exec(runCtx, plan.resolved.WorkingDir, plan.resolved.Command, plan.cfg.ParsedTimeout())
 						}
 						lastRawBytes = len(res.Combined)
 						return res, err
@@ -488,6 +526,12 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 	// Record the scope that actually ran, including checks stopped before execution.
 	for i, plan := range plans {
 		result := &results[i]
+		if result.Status != StatusSkipped {
+			if plan.sb.ModeName() != sb.ModeName() {
+				result.Sandbox = plan.sb.ModeName()
+			}
+			result.Note = plan.note
+		}
 		if result.Status == StatusSkipped {
 			result.Scope = ScopeSkipped
 			result.ScopeReason = result.SkipReason
