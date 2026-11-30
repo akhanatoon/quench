@@ -59,27 +59,44 @@ var (
 	platformBinaryTriggers = []string{
 		"cannot find module", "failed to load native binding", "native binding", "could not load",
 		"another platform", "unsupported platform", "invalid elf header", "exec format error",
-		"not a valid win32 application", "no native build",
+		"not a valid win32 application", "no native build", "failed to load swc binary",
 	}
 )
+
+// platformBinaryWindow is how many lines a trigger and a marker may be apart.
+// Loader errors name the package on the same line or in the next stack frames;
+// requiring proximity keeps an unrelated "Cannot find module './x'" code error
+// in a project that merely uses swc/esbuild from being hidden as [ENV].
+const platformBinaryWindow = 3
 
 // IsPlatformBinaryError reports node_modules native-binary mismatches anywhere
 // in the output. It is independent of parsed failures: runners such as vitest
 // wrap the loader error in a parsed test failure.
 func IsPlatformBinaryError(output string) bool {
-	lower := strings.ToLower(parser.StripANSI(output))
-	marker := false
-	for _, m := range platformBinaryMarkers {
-		if strings.Contains(lower, m) {
-			marker = true
-			break
+	lines := strings.Split(strings.ToLower(parser.StripANSI(output)), "\n")
+	for i, line := range lines {
+		if !containsAny(line, platformBinaryTriggers) {
+			continue
+		}
+		lo, hi := i-platformBinaryWindow, i+platformBinaryWindow
+		if lo < 0 {
+			lo = 0
+		}
+		if hi >= len(lines) {
+			hi = len(lines) - 1
+		}
+		for j := lo; j <= hi; j++ {
+			if containsAny(lines[j], platformBinaryMarkers) {
+				return true
+			}
 		}
 	}
-	if !marker {
-		return false
-	}
-	for _, t := range platformBinaryTriggers {
-		if strings.Contains(lower, t) {
+	return false
+}
+
+func containsAny(s string, needles []string) bool {
+	for _, n := range needles {
+		if strings.Contains(s, n) {
 			return true
 		}
 	}
@@ -112,7 +129,7 @@ func IsEnvironmental(code int, output, command string) bool {
 // EnvironmentalHint supplies a hint for reports that lack saved match information.
 func EnvironmentalHint(command string, failures []Failure) string {
 	for _, f := range failures {
-		if IsPlatformBinaryError(f.RawExcerpt+"\n"+f.Message) {
+		if IsPlatformBinaryError(f.RawExcerpt + "\n" + f.Message) {
 			return PlatformBinaryHint
 		}
 	}

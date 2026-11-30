@@ -134,3 +134,22 @@ func TestPlatformBinaryErrorBeatsParsedFailure(t *testing.T) {
 		t.Fatal("deep platform error must be environmental")
 	}
 }
+
+func TestPlatformBinaryErrorNeedsProximity(t *testing.T) {
+	// A real missing-module code error must stay a failure even when the
+	// project's toolchain (swc, esbuild) shows up elsewhere in the output.
+	codeErr := "FAIL src/app.test.ts\nError: Cannot find module './utils' from 'src/app.ts'\n    at Resolver.resolveModule (node_modules/jest-resolve/build/resolver.js:324:11)\n    at Object.<anonymous> (src/app.ts:1:1)\n    at Runtime._execModule (node_modules/jest-runtime/build/index.js:1439:24)\n    at Runtime.requireModule (node_modules/jest-runtime/build/index.js:882:12)\n    at Object.transform (node_modules/@swc/jest/index.js:70:12)\n"
+	if IsPlatformBinaryError(codeErr) {
+		t.Fatal("code error far from the swc frame was classified as a platform-binary error")
+	}
+	for _, out := range []string{
+		"Error: Cannot find module @rollup/rollup-linux-x64-musl. npm has a bug related to optional dependencies",
+		"Error: You installed esbuild for another platform than the one you're currently using.",
+		"Error: Failed to load native binding\n    at Object.<anonymous> (/workspace/node_modules/@swc/core/binding.js:333:11)",
+		"Error: Could not load the \"sharp\" module using the linux-x64 runtime",
+	} {
+		if !IsPlatformBinaryError(out) {
+			t.Errorf("not classified: %q", out)
+		}
+	}
+}
