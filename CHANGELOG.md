@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-11-30
+
+Driven by narrow-selection field checks on a `go.work` monorepo (kustomize) and a TS monorepo (TanStack/query), and by warm Docker latency measurements on Linux.
+
 ### Documentation
 - README: replaced the unmeasured `0ms` cold-setup claim with measured warm Docker latency (first run, warm run, lockfile change) and added the false-negative field check results.
 - CHANGELOG 0.6.2: the "independent audit" was a model-based code review; wording corrected.
@@ -165,6 +169,9 @@ Initial public alpha release of `quench` — a single-binary Go CLI and native `
   - Commands: `init`, `run`, `watch`, `warm`, `hook`, `bench`, `doctor`, and `mcp` (`install --client claude|codex|cursor|opencode`).
   - MCP tools (`verify_changes`, `sandbox_status`, `sandbox_reset`) confined to the startup workspace root by default (additional roots require explicit `--allow-dir` or `QUENCH_MCP_ALLOW_DIRS`).
 
+[0.6.4]: https://github.com/akhanatoon/quench/releases/tag/v0.6.4
+[0.6.3]: https://github.com/akhanatoon/quench/releases/tag/v0.6.3
+[0.6.2]: https://github.com/akhanatoon/quench/releases/tag/v0.6.2
 [0.6.1]: https://github.com/akhanatoon/quench/releases/tag/v0.6.1
 [0.6.0]: https://github.com/akhanatoon/quench/releases/tag/v0.6.0
 [0.1.7]: https://github.com/akhanatoon/quench/releases/tag/v0.1.7
