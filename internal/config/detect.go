@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 var (
+	goToolchainRe   = regexp.MustCompile(`(?m)^toolchain\s+go(1\.\d+)`)
 	goVersionRe     = regexp.MustCompile(`(?m)^go\s+(1\.\d+)`)
 	nodeMajorRe     = regexp.MustCompile(`(\d{2})`)
 	pythonVersionRe = regexp.MustCompile(`(3\.\d{1,2})`)
@@ -267,13 +269,40 @@ func detectSingleDir(dir string) *Config {
 	}
 }
 
+const defaultGoImageVersion = "1.24"
+
+// maxMinorVersion returns the larger of two "1.N" versions (unparsable b is ignored).
+func maxMinorVersion(a, b string) string {
+	an, aerr := minorOf(a)
+	bn, berr := minorOf(b)
+	if aerr != nil || (berr == nil && bn > an) {
+		return b
+	}
+	return a
+}
+
+func minorOf(v string) (int, error) {
+	_, rest, ok := strings.Cut(v, ".")
+	if !ok {
+		return 0, fmt.Errorf("bad version %q", v)
+	}
+	return strconv.Atoi(rest)
+}
+
 func detectGo(projectDir string) *Config {
 	ver := "1.24"
 	if data, err := os.ReadFile(filepath.Join(projectDir, "go.mod")); err == nil {
 		if m := goVersionRe.FindSubmatch(data); len(m) == 2 {
 			ver = string(m[1])
 		}
+		// A `toolchain go1.X.Y` line names the toolchain the module wants.
+		if m := goToolchainRe.FindSubmatch(data); len(m) == 2 {
+			ver = maxMinorVersion(ver, string(m[1]))
+		}
 	}
+	// The go directive is a minimum, not a build requirement: current
+	// dependencies often need a newer compiler, so never pick below the default.
+	ver = maxMinorVersion(ver, defaultGoImageVersion)
 	syncDeps := true
 	checks := []CheckConfig{
 		{
