@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -185,7 +186,8 @@ func (d *DockerSandbox) ensureContainer(ctx context.Context, wsMode string) erro
 			existingMode := info.Config.Labels["quench.workspace_mode"]
 			modeChanged := (existingMode != "" && existingMode != wsMode) ||
 				(existingMode == "" && wsMode == config.WorkspaceModeCopy)
-			if desiredImg := d.configuredImage(); (desiredImg != "" && info.Config.Image != desiredImg) || modeChanged {
+			userChanged := info.Config.Labels["quench.user"] != d.runUser(wsMode)
+			if desiredImg := d.configuredImage(); (desiredImg != "" && info.Config.Image != desiredImg) || modeChanged || userChanged {
 				_, _ = dockerOutput(ctx, 15*time.Second, "rm", "-f", d.containerName)
 				info = nil
 			}
@@ -287,9 +289,13 @@ func (d *DockerSandbox) buildRunArgs(workspaceMode string) []string {
 		"-e", "NO_COLOR=1",
 		"-e", "FORCE_COLOR=0",
 	}
-	if strings.TrimSpace(d.cfg.Sandbox.User) != "" {
+	runUser := d.runUser(workspaceMode)
+	if runUser != "" {
+		args = append(args, "--label", "quench.user="+runUser)
 		args = append(args,
 			"-e", "HOME=/tmp",
+			"-e", "XDG_DATA_HOME=/tmp/quench-data",
+			"-e", "CARGO_HOME=/tmp/quench-cargo",
 			"-e", "GOMODCACHE=/tmp/quench-gomod",
 			"-e", "GOCACHE=/tmp/quench-gocache",
 			"-e", "NPM_CONFIG_CACHE=/tmp/quench-npm",
@@ -324,10 +330,60 @@ func (d *DockerSandbox) buildRunArgs(workspaceMode string) []string {
 		args = append(args, "-v", fmt.Sprintf("%s:%s", volName, cp))
 	}
 
-	args = append(args, securityArgs(d.cfg.Sandbox)...)
+	sec := d.cfg.Sandbox
+	sec.User = runUser
+	args = append(args, securityArgs(sec)...)
 	args = append(args, resourceArgs(d.cfg.Sandbox)...)
 	args = append(args, image, "sleep", "infinity")
 	return args
+}
+
+// hostIDs returns the host uid:gid to run the container as. A variable so tests can fake it.
+var hostIDs = func() (uid, gid int, ok bool) {
+	if runtime.GOOS != "linux" {
+		return 0, 0, false
+	}
+	return os.Getuid(), os.Getgid(), true
+}
+
+// runUser is the container user. An explicit sandbox.user wins. Otherwise, for a
+// bind-mounted workspace on a Linux host, it is the host uid:gid: the container
+// runs with --cap-drop ALL, so root there has no CAP_DAC_OVERRIDE and cannot
+// write into a workspace owned by the host user. Docker Desktop (macOS/Windows)
+// maps ownership itself, and copy mode populates its own volume, so both keep root.
+func (d *DockerSandbox) runUser(workspaceMode string) string {
+	if u := strings.TrimSpace(d.cfg.Sandbox.User); u != "" {
+		return u
+	}
+	if workspaceMode == config.WorkspaceModeCopy {
+		return ""
+	}
+	if uid, gid, ok := hostIDs(); ok && uid > 0 {
+		return fmt.Sprintf("%d:%d", uid, gid)
+	}
+	return ""
+}
+
+// chownCacheVolumes makes the named cache volumes writable for the container
+// user (named volumes are created root-owned). It runs a throwaway container
+// without --cap-drop so root keeps CAP_CHOWN. Best effort.
+func (d *DockerSandbox) chownCacheVolumes(ctx context.Context, user, image string) {
+	if user == "" || len(d.cfg.Sandbox.CachePaths) == 0 {
+		return
+	}
+	if strings.EqualFold(user, "nonroot") {
+		user = "65532:65532"
+	}
+	args := []string{"run", "--rm", "--user", "0"}
+	var targets []string
+	for i, cp := range d.cfg.Sandbox.CachePaths {
+		mp := fmt.Sprintf("/quench-cache/%d", i)
+		args = append(args, "-v", d.cacheVolumeName(cp)+":"+mp)
+		targets = append(targets, mp)
+	}
+	args = append(args, "--entrypoint", "chown", image, "-R", user)
+	args = append(args, targets...)
+	_, _ = dockerOutput(ctx, 2*time.Minute, args...)
 }
 
 func (d *DockerSandbox) startNewContainer(ctx context.Context, workspaceMode string) error {
@@ -336,6 +392,7 @@ func (d *DockerSandbox) startNewContainer(ctx context.Context, workspaceMode str
 		image = "alpine:3.20"
 	}
 	args := d.buildRunArgs(workspaceMode)
+	d.chownCacheVolumes(ctx, d.runUser(workspaceMode), image)
 	if _, err := dockerOutput(ctx, 5*time.Minute, args...); err != nil {
 		return fmt.Errorf("launch warm container %s (%s): %w", d.containerName, image, err)
 	}
@@ -471,7 +528,7 @@ func (d *DockerSandbox) execRawWithEnv(ctx context.Context, command string, env 
 	defer cancel()
 
 	// Ensure /usr/local/go/bin and localvenv/node_modules/.bin are reachable inside alpine/slim images
-	wrapped := "export PATH=\"/workspace/node_modules/.bin:/root/.local/bin:/usr/local/go/bin:$PATH\"; " + command
+	wrapped := "export PATH=\"/workspace/node_modules/.bin:/tmp/quench-bin:/root/.local/bin:/usr/local/go/bin:$PATH\"; " + command
 	token := newRunToken()
 	cmd := exec.CommandContext(tctx, "docker", dockerExecArgs(d.containerName, trackedCommand(wrapped, token), env)...)
 	cmd.WaitDelay = 2 * time.Second
@@ -795,9 +852,9 @@ func defaultSetupCommand(projectDir string, stack config.StackType) string {
 	case config.StackNode:
 		switch {
 		case fileExists(filepath.Join(projectDir, "pnpm-lock.yaml")):
-			return "corepack enable >/dev/null 2>&1 || true; pnpm install --frozen-lockfile || pnpm install"
+			return "mkdir -p /tmp/quench-bin; corepack enable --install-directory /tmp/quench-bin >/dev/null 2>&1 || true; pnpm install --frozen-lockfile || pnpm install"
 		case fileExists(filepath.Join(projectDir, "yarn.lock")):
-			return "corepack enable >/dev/null 2>&1 || true; yarn install"
+			return "mkdir -p /tmp/quench-bin; corepack enable --install-directory /tmp/quench-bin >/dev/null 2>&1 || true; yarn install"
 		case fileExists(filepath.Join(projectDir, "package-lock.json")):
 			return "npm ci --no-audit --no-fund || npm install --no-audit --no-fund"
 		case fileExists(filepath.Join(projectDir, "package.json")):

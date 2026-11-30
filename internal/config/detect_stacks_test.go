@@ -62,8 +62,25 @@ func TestDetectGoUsesDefaultImageAndTimeouts(t *testing.T) {
 func TestDetectGoReadsVersionFromGoMod(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"go.mod": "module x\n\ngo 1.22\n"})
-	if got := detectGo(dir).Sandbox.Image; got != "golang:1.22-alpine" {
+	// the go directive is a minimum: never pick an image below the default
+	if got := detectGo(dir).Sandbox.Image; got != "golang:1.24-alpine" {
 		t.Fatalf("image = %s", got)
+	}
+}
+
+func TestDetectGoImageIsMaxOfDirectiveToolchainAndDefault(t *testing.T) {
+	cases := [][2]string{
+		{"module x\n\ngo 1.15\n", "golang:1.24-alpine"},
+		{"module x\n\ngo 1.25\n", "golang:1.25-alpine"},
+		{"module x\n\ngo 1.21\n\ntoolchain go1.26.1\n", "golang:1.26-alpine"},
+		{"module x\n\ngo 1.25\n\ntoolchain go1.23.2\n", "golang:1.25-alpine"},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{"go.mod": c[0]})
+		if got := detectGo(dir).Sandbox.Image; got != c[1] {
+			t.Errorf("%q: image = %s, want %s", c[0], got, c[1])
+		}
 	}
 }
 
