@@ -25,6 +25,9 @@ const (
 	ModeDocker = "docker"
 	ModeLocal  = "local"
 
+	// CheckModeAuto is the per-check default: follow the run's mode.
+	CheckModeAuto = "auto"
+
 	WorkspaceModeAuto = "auto"
 	WorkspaceModeBind = "bind"
 	WorkspaceModeCopy = "copy"
@@ -89,9 +92,9 @@ type SandboxConfig struct {
 	// NodeModules controls the Docker bind-mount node_modules: "host" uses the host's,
 	// "volume" masks every Node workspace's node_modules with a container-owned volume,
 	// "auto" (default) is "volume" on non-Linux hosts.
-	NodeModules string `yaml:"node_modules,omitempty" json:"node_modules,omitempty"`
-	User          string   `yaml:"user,omitempty" json:"user,omitempty"`
-	CopyExclude   []string `yaml:"copy_exclude,omitempty" json:"copy_exclude,omitempty"`
+	NodeModules string   `yaml:"node_modules,omitempty" json:"node_modules,omitempty"`
+	User        string   `yaml:"user,omitempty" json:"user,omitempty"`
+	CopyExclude []string `yaml:"copy_exclude,omitempty" json:"copy_exclude,omitempty"`
 }
 
 var (
@@ -118,19 +121,22 @@ func (s SandboxConfig) ParsedIdleTimeout() time.Duration {
 }
 
 type CheckConfig struct {
-	Name       string            `yaml:"name" json:"name"`
-	Kind       string            `yaml:"kind,omitempty" json:"kind,omitempty"`
-	Command    string            `yaml:"command" json:"command"`
-	FixCommand string            `yaml:"fix_command,omitempty" json:"fix_command,omitempty"`
-	Scope      string            `yaml:"scope" json:"scope"`
-	Stack      StackType         `yaml:"stack,omitempty" json:"stack,omitempty"`
-	Image      string            `yaml:"image,omitempty" json:"image,omitempty"`
-	WorkingDir string            `yaml:"working_dir,omitempty" json:"working_dir,omitempty"`
-	Parser     string            `yaml:"parser,omitempty" json:"parser,omitempty"`
-	Timeout    string            `yaml:"timeout,omitempty" json:"timeout,omitempty"`
-	Env        map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
-	Extensions []string          `yaml:"extensions,omitempty" json:"extensions,omitempty"`
-	DependsOn  []string          `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
+	Name       string    `yaml:"name" json:"name"`
+	Kind       string    `yaml:"kind,omitempty" json:"kind,omitempty"`
+	Command    string    `yaml:"command" json:"command"`
+	FixCommand string    `yaml:"fix_command,omitempty" json:"fix_command,omitempty"`
+	Scope      string    `yaml:"scope" json:"scope"`
+	Stack      StackType `yaml:"stack,omitempty" json:"stack,omitempty"`
+	Image      string    `yaml:"image,omitempty" json:"image,omitempty"`
+	WorkingDir string    `yaml:"working_dir,omitempty" json:"working_dir,omitempty"`
+	Parser     string    `yaml:"parser,omitempty" json:"parser,omitempty"`
+	Timeout    string    `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	// Env sets environment variables for this check (literal values, no ${VAR} expansion); they override inherited ones.
+	Env map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
+	// Mode picks where this check runs: "local", "docker", or "auto" (default, follow the run's mode).
+	Mode       string   `yaml:"mode,omitempty" json:"mode,omitempty"`
+	Extensions []string `yaml:"extensions,omitempty" json:"extensions,omitempty"`
+	DependsOn  []string `yaml:"depends_on,omitempty" json:"depends_on,omitempty"`
 	// SkipOnDependencyChange opts lint checks out of workspace dependency-only changes.
 	SkipOnDependencyChange bool `yaml:"skip_on_dependency_change,omitempty" json:"skip_on_dependency_change,omitempty"`
 	// Retries re-runs a failing test check up to N times (0-3) to detect flaky tests.
@@ -382,6 +388,9 @@ func Validate(cfg *Config) error {
 			if _, err := time.ParseDuration(ch.Timeout); err != nil {
 				return fmt.Errorf("check %q has invalid timeout %q: %w", ch.Name, ch.Timeout, err)
 			}
+		}
+		if ch.Mode != "" && ch.Mode != CheckModeAuto && ch.Mode != ModeLocal && ch.Mode != ModeDocker {
+			return fmt.Errorf("check %q has invalid mode %q (expected auto, local, or docker)", ch.Name, ch.Mode)
 		}
 		for k := range ch.Env {
 			if !envNamePattern.MatchString(k) {

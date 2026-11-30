@@ -304,6 +304,24 @@ checks:
     extensions: [".go"]
 ```
 
+#### Per-check `env` and `mode`
+
+- `env:` is a map of environment variables for that check, applied in both local and Docker execution (`docker exec -e`). Check env overrides inherited env (and a leading `NAME=value` command prefix on Windows `--local`). Values are taken literally: there is no `${VAR}` expansion, so quench never reads host variables into a check. Names must match `[A-Za-z_][A-Za-z0-9_]*`; an unquoted scalar such as `COUNT: 2` is read as the string `"2"`. Env is part of the result-cache key (changing it invalidates cached passes) and values are never printed in reports; keep real secrets out of `quench.yaml` regardless.
+- `mode: auto|local|docker` picks where one check runs (default `auto` = follow the run). `mode: local` runs the check on the host even when the run uses Docker, so a check that needs a host tool (for example Python + PyYAML for a manifest script) can stay local while the rest run in the container; the Docker container is not started when every selected check is `mode: local`. `mode: docker` pins a check to the container; if Docker is unavailable the run fails with the Docker error instead of silently running on the host. When the run itself is local (`--local` or top-level `mode: local`), `--local` wins: the check runs locally and its result carries `note: "mode: docker ignored, the run is local"`. A check that ran on a different sandbox than the run reports `sandbox: "local"`.
+
+```yaml
+checks:
+  - name: go-race
+    command: "go test -race ./..."
+    scope: project
+    env:
+      CGO_ENABLED: "1"
+  - name: manifest
+    command: "python scripts/check_manifest.py"
+    scope: project
+    mode: local
+```
+
 For a Rust Cargo workspace, scope checks to changed crates and their transitive workspace dependents (`-p` per crate):
 
 ```yaml

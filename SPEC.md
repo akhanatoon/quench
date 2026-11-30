@@ -104,6 +104,8 @@ checks:
     scope: changed_files
     extensions: [".ts", ".tsx", ".js", ".jsx"]
     skip_on_dependency_change: false # lint only; true skips dependency-only changes
+    # env: {CGO_ENABLED: "1"}   # per-check env, literal values
+    # mode: auto                 # auto | local | docker (per-check sandbox)
   - name: test
     command: "npx vitest related --run {{files}}"
     scope: changed_files

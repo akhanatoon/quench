@@ -78,3 +78,21 @@ func TestLocalInlineEnv(t *testing.T) {
 		t.Fatalf("result %+v, err %v", result, err)
 	}
 }
+
+func TestLocalCheckEnvOverridesInherited(t *testing.T) {
+	t.Setenv("QUENCH_INLINE_TEST", "inherited")
+	sb := NewLocal(filepath.Dir(envHelper), "")
+	run := func(env map[string]string) string {
+		result, err := sb.ExecWithEnv(context.Background(), "", "", `.`+string(os.PathSeparator)+filepath.Base(envHelper), env, time.Minute)
+		if err != nil || result.ExitCode != 0 {
+			t.Fatalf("result %+v, err %v", result, err)
+		}
+		return result.Stdout
+	}
+	if got := run(nil); got != "inherited" {
+		t.Fatalf("no env: %q", got)
+	}
+	if got := run(map[string]string{"QUENCH_INLINE_TEST": "from check"}); got != "from check" {
+		t.Fatalf("check env: %q", got)
+	}
+}
