@@ -29,6 +29,10 @@ const (
 	WorkspaceModeBind = "bind"
 	WorkspaceModeCopy = "copy"
 
+	NodeModulesAuto   = "auto"
+	NodeModulesHost   = "host"
+	NodeModulesVolume = "volume"
+
 	// MaxRetries is the upper bound for retries and default_retries.
 	MaxRetries = 3
 
@@ -82,6 +86,10 @@ type SandboxConfig struct {
 	Memory        string   `yaml:"memory,omitempty" json:"memory,omitempty"`
 	CPUs          string   `yaml:"cpus,omitempty" json:"cpus,omitempty"`
 	WorkspaceMode string   `yaml:"workspace_mode,omitempty" json:"workspace_mode,omitempty"`
+	// NodeModules controls the Docker bind-mount node_modules: "host" uses the host's,
+	// "volume" masks every Node workspace's node_modules with a container-owned volume,
+	// "auto" (default) is "volume" on non-Linux hosts.
+	NodeModules string `yaml:"node_modules,omitempty" json:"node_modules,omitempty"`
 	User          string   `yaml:"user,omitempty" json:"user,omitempty"`
 	CopyExclude   []string `yaml:"copy_exclude,omitempty" json:"copy_exclude,omitempty"`
 }
@@ -319,6 +327,9 @@ func Validate(cfg *Config) error {
 		cfg.Sandbox.WorkspaceMode != WorkspaceModeBind &&
 		cfg.Sandbox.WorkspaceMode != WorkspaceModeCopy {
 		return fmt.Errorf("unsupported sandbox.workspace_mode %q (expected auto, bind, or copy)", cfg.Sandbox.WorkspaceMode)
+	}
+	if nm := cfg.Sandbox.NodeModules; nm != "" && nm != NodeModulesAuto && nm != NodeModulesHost && nm != NodeModulesVolume {
+		return fmt.Errorf("unsupported sandbox.node_modules %q (expected auto, host, or volume)", nm)
 	}
 	if cfg.Sandbox.Memory != "" && !memoryPattern.MatchString(cfg.Sandbox.Memory) {
 		return fmt.Errorf("invalid sandbox.memory %q (expected e.g. 512m or 1g)", cfg.Sandbox.Memory)

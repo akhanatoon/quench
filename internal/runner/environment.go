@@ -13,6 +13,7 @@ const (
 	environmentalTool
 	environmentalNodeModules
 	environmentalCGO
+	environmentalPlatformBinary
 )
 
 func environmentalOutputRule(output, command string) environmentalRule {
@@ -46,7 +47,69 @@ func environmentalOutputRule(output, command string) environmentalRule {
 	return environmentalNone
 }
 
+// platformBinaryMarkers name packages that ship per-platform native binaries;
+// platformBinaryTriggers are the messages their loaders print when the binary
+// for the running platform is missing (typically node_modules installed on
+// another OS, e.g. a Windows host mounted into a Linux container).
+var (
+	platformBinaryMarkers = []string{
+		"@rollup/rollup-", "@esbuild/", "esbuild for another platform", "@swc/core", "@next/swc",
+		"lightningcss", "@img/sharp", `"sharp"`, "'sharp'", "@parcel/watcher", "@tailwindcss/oxide",
+	}
+	platformBinaryTriggers = []string{
+		"cannot find module", "failed to load native binding", "native binding", "could not load",
+		"another platform", "unsupported platform", "invalid elf header", "exec format error",
+		"not a valid win32 application", "no native build", "failed to load swc binary",
+	}
+)
+
+// platformBinaryWindow is how many lines a trigger and a marker may be apart.
+// Loader errors name the package on the same line or in the next stack frames;
+// requiring proximity keeps an unrelated "Cannot find module './x'" code error
+// in a project that merely uses swc/esbuild from being hidden as [ENV].
+const platformBinaryWindow = 3
+
+// IsPlatformBinaryError reports node_modules native-binary mismatches anywhere
+// in the output. It is independent of parsed failures: runners such as vitest
+// wrap the loader error in a parsed test failure.
+func IsPlatformBinaryError(output string) bool {
+	lines := strings.Split(strings.ToLower(parser.StripANSI(output)), "\n")
+	for i, line := range lines {
+		if !containsAny(line, platformBinaryTriggers) {
+			continue
+		}
+		lo, hi := i-platformBinaryWindow, i+platformBinaryWindow
+		if lo < 0 {
+			lo = 0
+		}
+		if hi >= len(lines) {
+			hi = len(lines) - 1
+		}
+		for j := lo; j <= hi; j++ {
+			if containsAny(lines[j], platformBinaryMarkers) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsAny(s string, needles []string) bool {
+	for _, n := range needles {
+		if strings.Contains(s, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// PlatformBinaryHint is shown for node_modules built for another platform.
+const PlatformBinaryHint = "host node_modules built for another platform; use --local or let quench install deps in the sandbox (sandbox.node_modules: volume)"
+
 func matchEnvironmentalRule(code int, output, command string) environmentalRule {
+	if IsPlatformBinaryError(output) {
+		return environmentalPlatformBinary
+	}
 	if (code == 127 || code == 9009) && !repoRelativeProgram(command) {
 		return environmentalTool
 	}
@@ -66,6 +129,11 @@ func IsEnvironmental(code int, output, command string) bool {
 // EnvironmentalHint supplies a hint for reports that lack saved match information.
 func EnvironmentalHint(command string, failures []Failure) string {
 	for _, f := range failures {
+		if IsPlatformBinaryError(f.RawExcerpt + "\n" + f.Message) {
+			return PlatformBinaryHint
+		}
+	}
+	for _, f := range failures {
 		if rule := environmentalOutputRule(f.RawExcerpt+"\n"+f.Message, command); rule != environmentalNone {
 			return hintForEnvironmentalRule(rule, command)
 		}
@@ -81,6 +149,8 @@ func hintForEnvironmentalRule(rule environmentalRule, command string) string {
 		return "run npm ci"
 	case environmentalCGO:
 		return "install a C compiler or drop -race"
+	case environmentalPlatformBinary:
+		return PlatformBinaryHint
 	}
 	if program := parser.FirstProgram(command); program != "" {
 		return "tool missing: " + program

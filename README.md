@@ -273,6 +273,7 @@ sandbox:
   network: bridge # bridge | none
   user: nonroot   # optional: "nonroot" (65532:65532) or "uid:gid" with writable /tmp caches
   sync_deps: true
+  node_modules: auto # auto | host | volume: container-owned node_modules volumes (auto = volume on Windows/macOS hosts)
   memory: 1g      # optional hard cap for the warm container
   cpus: "2"       # optional CPU cap
   cache_paths:
@@ -315,6 +316,10 @@ checks:
     retries: 1
     extensions: [".rs"]
 ```
+
+### Node `node_modules` in Docker bind mode
+
+A bind-mounted workspace exposes the host's `node_modules`. When it was installed on Windows or macOS it holds binaries for another platform (`Cannot find module @rollup/rollup-linux-x64-musl`). With `sandbox.node_modules: auto` (default) quench masks the `node_modules` of the root and of every Node workspace with a container-owned named volume (`quench-nm-<project hash>-<workspace>`) on non-Linux hosts and installs dependencies inside the container (`npm ci` / `pnpm` / `yarn` by lockfile; the install re-runs when a lockfile changes). Use `volume` to opt in on Linux, `host` to keep the host's `node_modules`. A host `node_modules` directory may stay empty after the first run (the mount point). If a check still fails with a platform-binary error it is reported as `[ENV]`, not as a code failure. A bind mount of a Windows drive (`C:\`, `/mnt/c/...`) is also slow (9p); `quench doctor` warns about it, and `sandbox.workspace_mode: copy` or `--local` avoid it.
 
 ---
 

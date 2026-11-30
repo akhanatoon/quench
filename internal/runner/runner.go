@@ -399,7 +399,7 @@ func Run(ctx context.Context, cfg *config.Config, sb sandbox.Sandbox, opts Optio
 					}
 
 					failures, fallback, truncated := parseFailures(execRes.Combined)
-					environmental := len(failures) == 0 && IsEnvironmental(execRes.ExitCode, execRes.Combined, plan.resolved.Command)
+					environmental := IsPlatformBinaryError(execRes.Combined) || (len(failures) == 0 && IsEnvironmental(execRes.ExitCode, execRes.Combined, plan.resolved.Command))
 					hint := ""
 					if environmental {
 						hint = environmentalHintForOutput(execRes.ExitCode, plan.resolved.Command, execRes.Combined)
